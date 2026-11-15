@@ -1,0 +1,1602 @@
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  scrypt,
+  timingSafeEqual,
+} from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+type ThemePreference = "light" | "dark" | "system";
+
+interface StoredUser {
+  id: string;
+  username: string;
+  email: string;
+  passwordHash: string;
+  createdAt: number;
+  theme: ThemePreference;
+}
+
+interface Session {
+  tokenHash: string;
+  userId: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+interface TallyState {
+  tasks: unknown[];
+  history: unknown[];
+}
+
+interface SpaceRequestRecord {
+  id: string;
+  userId: string;
+  requestedBy: string;
+  createdAt: number;
+}
+
+interface SpaceRecord {
+  id: string;
+  name: string;
+  ownerId: string;
+  memberIds: string[];
+  requests: SpaceRequestRecord[];
+  createdAt: number;
+}
+
+interface Store {
+  version: number;
+  users: StoredUser[];
+  sessions: Session[];
+  states: Record<string, TallyState>;
+  spaces: SpaceRecord[];
+  spaceStates: Record<string, TallyState>;
+  legacy: TallyState | null;
+}
+
+interface PublicMember {
+  id: string;
+  username: string;
+  email: string;
+}
+
+interface PublicSpaceRequest {
+  id: string;
+  user: PublicMember;
+  requestedBy: PublicMember;
+  createdAt: number;
+}
+
+interface PublicSpace {
+  id: string;
+  name: string;
+  ownerId: string;
+  createdAt: number;
+  members: PublicMember[];
+  requests: PublicSpaceRequest[];
+}
+
+interface SpaceRoute {
+  spaceId: string | null;
+  section: string | null;
+  memberId: string | null;
+  action: string | null;
+}
+
+interface UserRecordLike {
+  id: string;
+  email: string;
+  passwordHash: string;
+  username?: unknown;
+  createdAt?: unknown;
+  theme?: unknown;
+}
+
+interface SpaceRecordLike {
+  id: string;
+  name: string;
+  ownerId: string;
+  memberIds?: unknown;
+  requests?: unknown;
+  createdAt?: unknown;
+}
+
+class HttpError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "HttpError";
+    this.status = status;
+  }
+}
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const args: string[] = process.argv.slice(2);
+
+function argValue(name: string, fallback: string): string {
+  const index = args.indexOf(name);
+  return index !== -1 && args[index + 1] ? args[index + 1] : fallback;
+}
+
+const port = Number(argValue("--port", process.env.PORT ?? "4175"));
+const serveStatic = args.includes("--static");
+const dataFile = process.env.TALLY_DATA_FILE
+  ? path.resolve(process.env.TALLY_DATA_FILE)
+  : path.join(root, "data", "tally.json");
+const distDir = path.join(root, "dist");
+
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
+const MAX_TASKS = 10000;
+const MAX_HISTORY = 5000;
+const MAX_SESSIONS = 2000;
+const MAX_SPACES = 200;
+const MAX_SPACE_MEMBERS = 50;
+const MAX_SPACE_REQUESTS = 30;
+const SESSION_COOKIE = "tally_session";
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 10;
+const PASSWORD_MIN_LENGTH = 8;
+const PASSWORD_MAX_LENGTH = 200;
+const USERNAME_MIN_LENGTH = 3;
+const USERNAME_MAX_LENGTH = 24;
+const SPACE_NAME_MAX_LENGTH = 60;
+
+const MIME_TYPES: Record<string, string> = {
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".ico": "image/x-icon",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".webmanifest": "application/manifest+json",
+  ".woff2": "font/woff2",
+};
+
+const SCRYPT_KEY_LENGTH = 64;
+
+function scryptAsync(
+  password: string,
+  salt: string,
+  keylen: number,
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scrypt(password, salt, keylen, (error, derivedKey) => {
+      if (error) {
+        reject(error);
+      } else {
+        resolve(derivedKey);
+      }
+    });
+  });
+}
+
+/* ---------- Data store ---------- */
+
+function emptyState(): TallyState {
+  return { tasks: [], history: [] };
+}
+
+function emptyStore(): Store {
+  return {
+    version: 3,
+    users: [],
+    sessions: [],
+    states: {},
+    spaces: [],
+    spaceStates: {},
+    legacy: null,
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function sanitizeState(value: unknown): TallyState {
+  const record = isRecord(value) ? value : {};
+  const tasks = Array.isArray(record.tasks)
+    ? record.tasks.slice(0, MAX_TASKS)
+    : [];
+  const history = Array.isArray(record.history)
+    ? record.history.slice(0, MAX_HISTORY)
+    : [];
+
+  return { tasks, history };
+}
+
+function isUserRecord(value: unknown): value is UserRecordLike {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.email === "string" &&
+    typeof value.passwordHash === "string"
+  );
+}
+
+function isSpaceRecord(value: unknown): value is SpaceRecordLike {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.name === "string" &&
+    typeof value.ownerId === "string"
+  );
+}
+
+function normalizeUsername(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function isValidUsername(username: string): boolean {
+  return (
+    username.length >= USERNAME_MIN_LENGTH &&
+    username.length <= USERNAME_MAX_LENGTH &&
+    /^[a-z0-9][a-z0-9_-]*$/.test(username)
+  );
+}
+
+/** Turns an email local part into a usable starting username. */
+function deriveUsername(email: string): string {
+  const local = String(email).split("@")[0].toLowerCase();
+  let base = local.replace(/[^a-z0-9_-]/g, "");
+  base = base.replace(/^[-_]+/, "").replace(/[-_]+$/, "");
+
+  if (!/^[a-z0-9]/.test(base)) base = `user${base}`;
+  if (base.length < USERNAME_MIN_LENGTH) {
+    base = `${base}user`.slice(0, USERNAME_MAX_LENGTH);
+  }
+
+  return base.slice(0, USERNAME_MAX_LENGTH);
+}
+
+function uniqueUsername(base: string, taken: Set<string>): string {
+  let candidate = base.slice(0, USERNAME_MAX_LENGTH);
+  let suffix = 1;
+
+  while (taken.has(candidate)) {
+    const tail = String(suffix);
+    candidate = `${base.slice(0, USERNAME_MAX_LENGTH - tail.length)}${tail}`;
+    suffix += 1;
+  }
+
+  return candidate;
+}
+
+function normalizeSpaceName(value: unknown): string {
+  return typeof value === "string"
+    ? value.trim().replace(/\s+/g, " ").slice(0, SPACE_NAME_MAX_LENGTH)
+    : "";
+}
+
+function parseThemePreference(value: unknown): ThemePreference | null {
+  return value === "light" || value === "dark" || value === "system"
+    ? value
+    : null;
+}
+
+function normalizeTheme(value: unknown): ThemePreference {
+  return parseThemePreference(value) ?? "system";
+}
+
+function normalizeStore(raw: unknown): Store {
+  if (!isRecord(raw)) return emptyStore();
+
+  // Pre-auth files only had { tasks, history }. Keep that data as unclaimed.
+  if (raw.version !== 2 && raw.version !== 3) {
+    const legacy = sanitizeState(raw);
+    const hasData = legacy.tasks.length > 0 || legacy.history.length > 0;
+    return { ...emptyStore(), legacy: hasData ? legacy : null };
+  }
+
+  const rawUsers = Array.isArray(raw.users)
+    ? raw.users.filter(isUserRecord)
+    : [];
+  const takenUsernames = new Set<string>();
+  const users: StoredUser[] = rawUsers.map((user) => {
+    let username = normalizeUsername(user.username);
+    if (!isValidUsername(username) || takenUsernames.has(username)) {
+      username = deriveUsername(user.email);
+    }
+    username = uniqueUsername(username, takenUsernames);
+    takenUsernames.add(username);
+
+    return {
+      id: user.id,
+      username,
+      email: user.email,
+      passwordHash: user.passwordHash,
+      createdAt:
+        typeof user.createdAt === "number" ? user.createdAt : Date.now(),
+      theme: normalizeTheme(user.theme),
+    };
+  });
+  const userIds = new Set(users.map((user) => user.id));
+
+  const sessions: Session[] = [];
+  if (Array.isArray(raw.sessions)) {
+    for (const session of raw.sessions) {
+      if (
+        !isRecord(session) ||
+        typeof session.tokenHash !== "string" ||
+        typeof session.userId !== "string" ||
+        typeof session.expiresAt !== "number" ||
+        !userIds.has(session.userId)
+      ) {
+        continue;
+      }
+
+      sessions.push({
+        tokenHash: session.tokenHash,
+        userId: session.userId,
+        createdAt:
+          typeof session.createdAt === "number" ? session.createdAt : Date.now(),
+        expiresAt: session.expiresAt,
+      });
+    }
+  }
+
+  const states: Record<string, TallyState> = {};
+  if (isRecord(raw.states)) {
+    for (const [userId, value] of Object.entries(raw.states)) {
+      if (userIds.has(userId)) {
+        states[userId] = sanitizeState(value);
+      }
+    }
+  }
+
+  const spaces: SpaceRecord[] = [];
+  if (Array.isArray(raw.spaces)) {
+    for (const value of raw.spaces) {
+      if (!isSpaceRecord(value)) continue;
+
+      const name = normalizeSpaceName(value.name);
+      if (!name || !userIds.has(value.ownerId)) continue;
+
+      const rawMembers = Array.isArray(value.memberIds) ? value.memberIds : [];
+      const memberIds: string[] = [
+        ...new Set(
+          rawMembers.filter(
+            (id): id is string => typeof id === "string" && userIds.has(id),
+          ),
+        ),
+      ];
+
+      if (!memberIds.includes(value.ownerId)) {
+        memberIds.unshift(value.ownerId);
+      }
+
+      const seenRequests = new Set<string>();
+      const requests: SpaceRequestRecord[] = [];
+      const rawRequests = Array.isArray(value.requests) ? value.requests : [];
+      for (const request of rawRequests) {
+        if (
+          !isRecord(request) ||
+          typeof request.id !== "string" ||
+          typeof request.userId !== "string" ||
+          typeof request.requestedBy !== "string"
+        ) {
+          continue;
+        }
+
+        if (
+          !userIds.has(request.userId) ||
+          !memberIds.includes(request.requestedBy) ||
+          memberIds.includes(request.userId) ||
+          seenRequests.has(request.userId)
+        ) {
+          continue;
+        }
+
+        seenRequests.add(request.userId);
+        requests.push({
+          id: request.id,
+          userId: request.userId,
+          requestedBy: request.requestedBy,
+          createdAt:
+            typeof request.createdAt === "number"
+              ? request.createdAt
+              : Date.now(),
+        });
+      }
+
+      spaces.push({
+        id: value.id,
+        name,
+        ownerId: value.ownerId,
+        memberIds,
+        requests: requests.slice(0, MAX_SPACE_REQUESTS),
+        createdAt:
+          typeof value.createdAt === "number" ? value.createdAt : Date.now(),
+      });
+    }
+  }
+
+  const spaceIds = new Set(spaces.map((space) => space.id));
+  const spaceStates: Record<string, TallyState> = {};
+  if (isRecord(raw.spaceStates)) {
+    for (const [spaceId, value] of Object.entries(raw.spaceStates)) {
+      if (spaceIds.has(spaceId)) {
+        spaceStates[spaceId] = sanitizeState(value);
+      }
+    }
+  }
+
+  const legacyState = raw.legacy ? sanitizeState(raw.legacy) : null;
+  const legacy =
+    legacyState && (legacyState.tasks.length > 0 || legacyState.history.length > 0)
+      ? legacyState
+      : null;
+
+  return {
+    version: 3,
+    users,
+    sessions,
+    states,
+    spaces,
+    spaceStates,
+    legacy,
+  };
+}
+
+async function loadStore(): Promise<{ store: Store; migrated: boolean }> {
+  let raw: string;
+  try {
+    raw = await readFile(dataFile, "utf8");
+  } catch (error: unknown) {
+    if (isRecord(error) && error.code === "ENOENT") {
+      return { store: emptyStore(), migrated: false };
+    }
+    throw error;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(
+      `The data file is not valid JSON. Fix or remove:\n${dataFile}`,
+    );
+  }
+
+  const store = normalizeStore(parsed);
+  // Persist once when earlier files lack a field such as a per-user theme.
+  const rawUsers = isRecord(parsed) && Array.isArray(parsed.users) ? parsed.users : [];
+  const missingTheme = rawUsers.some(
+    (user) => isRecord(user) && parseThemePreference(user.theme) === null,
+  );
+
+  return {
+    store,
+    migrated: !isRecord(parsed) || parsed.version !== 3 || missingTheme,
+  };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+let store: Store = emptyStore();
+let migratedDataFile = false;
+
+try {
+  const loaded = await loadStore();
+  store = loaded.store;
+  migratedDataFile = loaded.migrated;
+  if (migratedDataFile) {
+    console.log("[tally] upgrading data file to the current format");
+  }
+} catch (error: unknown) {
+  console.error("[tally] could not load the data file:", errorMessage(error));
+  process.exit(1);
+}
+
+const now = Date.now();
+store.sessions = store.sessions.filter((session) => session.expiresAt > now);
+
+let writeQueue: Promise<void> = Promise.resolve();
+
+function persistStore(): Promise<void> {
+  const payload = `${JSON.stringify(store, null, 2)}\n`;
+  const tempFile = `${dataFile}.${process.pid}.tmp`;
+
+  const next = writeQueue.then(async () => {
+    await mkdir(path.dirname(dataFile), { recursive: true });
+    await writeFile(tempFile, payload, "utf8");
+    try {
+      await rename(tempFile, dataFile);
+    } catch {
+      // Windows can refuse to replace an existing file; fall back to a direct write.
+      await writeFile(dataFile, payload, "utf8");
+      await rm(tempFile, { force: true });
+    }
+  });
+
+  writeQueue = next.catch(() => undefined);
+  return next;
+}
+
+if (migratedDataFile) {
+  await persistStore();
+}
+
+// Serialise read-modify-write operations such as registration and login.
+let mutationQueue: Promise<unknown> = Promise.resolve();
+
+function runExclusive<T>(task: () => Promise<T>): Promise<T> {
+  const next = mutationQueue.then(task);
+  mutationQueue = next.catch(() => undefined);
+  return next;
+}
+
+/* ---------- Auth helpers ---------- */
+
+async function hashPassword(password: string): Promise<string> {
+  const salt = randomBytes(16).toString("hex");
+  const derived = await scryptAsync(password, salt, SCRYPT_KEY_LENGTH);
+  return `scrypt:${salt}:${derived.toString("hex")}`;
+}
+
+async function verifyPassword(
+  password: string,
+  stored: string,
+): Promise<boolean> {
+  const [scheme, salt, hash] = String(stored).split(":");
+  if (scheme !== "scrypt" || !salt || !hash) return false;
+
+  const expected = Buffer.from(hash, "hex");
+  if (expected.length !== SCRYPT_KEY_LENGTH) return false;
+
+  const derived = await scryptAsync(password, salt, SCRYPT_KEY_LENGTH);
+  return timingSafeEqual(expected, derived);
+}
+
+// Used for unknown accounts so login timing does not reveal which exist.
+const dummyPasswordHash = await hashPassword(
+  randomBytes(24).toString("base64url"),
+);
+
+function hashToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function createSession(userId: string): string {
+  const token = randomBytes(32).toString("hex");
+  const createdAt = Date.now();
+
+  store.sessions = store.sessions
+    .filter((session) => session.expiresAt > createdAt)
+    .slice(-(MAX_SESSIONS - 1));
+
+  store.sessions.push({
+    tokenHash: hashToken(token),
+    userId,
+    createdAt,
+    expiresAt: createdAt + SESSION_TTL_SECONDS * 1000,
+  });
+
+  return token;
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  if (typeof header !== "string") return cookies;
+
+  for (const part of header.split(";")) {
+    const index = part.indexOf("=");
+    if (index === -1) continue;
+
+    const key = part.slice(0, index).trim();
+    if (!key) continue;
+
+    const rawValue = part.slice(index + 1).trim();
+    try {
+      cookies[key] = decodeURIComponent(rawValue);
+    } catch {
+      cookies[key] = rawValue;
+    }
+  }
+
+  return cookies;
+}
+
+function getSession(
+  request: IncomingMessage,
+): { user: StoredUser; session: Session } | null {
+  const token = parseCookies(request.headers.cookie)[SESSION_COOKIE];
+  if (!token) return null;
+
+  const tokenHash = hashToken(token);
+  const session = store.sessions.find((entry) => entry.tokenHash === tokenHash);
+  if (!session) return null;
+
+  if (session.expiresAt <= Date.now()) {
+    store.sessions = store.sessions.filter(
+      (entry) => entry.tokenHash !== tokenHash,
+    );
+    return null;
+  }
+
+  const user = store.users.find((entry) => entry.id === session.userId);
+  if (!user) return null;
+
+  return { user, session };
+}
+
+function sessionCookie(token: string): string {
+  return `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`;
+}
+
+function clearedSessionCookie(): string {
+  return `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`;
+}
+
+function publicUser(user: StoredUser): {
+  id: string;
+  username: string;
+  email: string;
+  theme: ThemePreference;
+} {
+  return {
+    id: user.id,
+    username: user.username,
+    email: user.email,
+    theme: normalizeTheme(user.theme),
+  };
+}
+
+function publicMember(user: StoredUser): PublicMember {
+  return { id: user.id, username: user.username, email: user.email };
+}
+
+function publicSpace(space: SpaceRecord): PublicSpace {
+  const requests = Array.isArray(space.requests) ? space.requests : [];
+
+  return {
+    id: space.id,
+    name: space.name,
+    ownerId: space.ownerId,
+    createdAt: space.createdAt,
+    members: space.memberIds
+      .map((memberId) => store.users.find((user) => user.id === memberId))
+      .filter((user): user is StoredUser => user !== undefined)
+      .map(publicMember),
+    requests: requests
+      .map((request): PublicSpaceRequest | null => {
+        const target = store.users.find((user) => user.id === request.userId);
+        const requester = store.users.find(
+          (user) => user.id === request.requestedBy,
+        );
+        if (!target || !requester) return null;
+
+        return {
+          id: request.id,
+          user: publicMember(target),
+          requestedBy: publicMember(requester),
+          createdAt: request.createdAt,
+        };
+      })
+      .filter((request): request is PublicSpaceRequest => request !== null),
+  };
+}
+
+function normalizeEmail(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function normalizeIdentifier(value: unknown): string {
+  return typeof value === "string"
+    ? value.trim().replace(/^@/, "").toLowerCase()
+    : "";
+}
+
+/** Finds an account by username or email so lists can be shared either way. */
+function findUserByIdentifier(identifier: unknown): StoredUser | null {
+  const value = normalizeIdentifier(identifier);
+  if (!value) return null;
+
+  return (
+    store.users.find(
+      (user) => user.username === value || user.email === value,
+    ) ?? null
+  );
+}
+
+function isValidEmail(email: string): boolean {
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+/* ---------- Login rate limiting ---------- */
+
+const loginFailures = new Map<string, number[]>();
+
+function loginKey(request: IncomingMessage, identifier: string): string {
+  return `${request.socket.remoteAddress ?? "local"}:${identifier}`;
+}
+
+function tooManyFailures(key: string): boolean {
+  const cutoff = Date.now() - LOGIN_WINDOW_MS;
+  const recent = (loginFailures.get(key) ?? []).filter(
+    (createdAt) => createdAt > cutoff,
+  );
+
+  if (recent.length === 0) {
+    loginFailures.delete(key);
+  } else {
+    loginFailures.set(key, recent);
+  }
+
+  return recent.length >= LOGIN_MAX_FAILURES;
+}
+
+function recordFailure(key: string): void {
+  const recent = (loginFailures.get(key) ?? []).filter(
+    (createdAt) => createdAt > Date.now() - LOGIN_WINDOW_MS,
+  );
+  recent.push(Date.now());
+  loginFailures.set(key, recent.slice(-LOGIN_MAX_FAILURES));
+}
+
+/* ---------- HTTP plumbing ---------- */
+
+function sendJson(
+  response: ServerResponse,
+  status: number,
+  payload: unknown,
+  extraHeaders: Record<string, string | number> = {},
+): void {
+  const body = JSON.stringify(payload);
+  response.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    ...extraHeaders,
+  });
+  response.end(body);
+}
+
+function readBody(request: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    let settled = false;
+    const chunks: Buffer[] = [];
+
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+
+    request.on("data", (chunk: Buffer) => {
+      if (settled) return;
+
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        fail(new HttpError("Request body is too large.", 413));
+        request.destroy();
+        return;
+      }
+
+      chunks.push(chunk);
+    });
+
+    request.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+
+    request.on("error", fail);
+  });
+}
+
+async function readJsonBody(
+  request: IncomingMessage,
+): Promise<Record<string, unknown>> {
+  const raw = await readBody(request);
+  if (!raw.trim()) return {};
+
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    throw new HttpError("Request body must be valid JSON.", 400);
+  }
+}
+
+function requireUser(
+  request: IncomingMessage,
+  response: ServerResponse,
+): StoredUser | null {
+  const current = getSession(request);
+  if (!current) {
+    sendJson(response, 401, { error: "Please sign in to continue." });
+    return null;
+  }
+
+  return current.user;
+}
+
+function userSpaces(userId: string): SpaceRecord[] {
+  return store.spaces
+    .filter((space) => space.memberIds.includes(userId))
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+function findSpaceForUser(
+  spaceId: string,
+  userId: string,
+): SpaceRecord | null {
+  const space = store.spaces.find((entry) => entry.id === spaceId);
+  if (!space || !space.memberIds.includes(userId)) return null;
+  return space;
+}
+
+function parseSpacePath(pathname: string): SpaceRoute | null {
+  const match =
+    /^\/api\/spaces(?:\/([^/]+))?(?:\/(state|members|requests)(?:\/([^/]+))?(?:\/(approve))?)?$/.exec(
+      pathname,
+    );
+  if (!match) return null;
+
+  try {
+    return {
+      spaceId: match[1] ? decodeURIComponent(match[1]) : null,
+      section: match[2] ?? null,
+      memberId: match[3] ? decodeURIComponent(match[3]) : null,
+      action: match[4] ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function methodNotAllowed(response: ServerResponse, allow: string): void {
+  sendJson(response, 405, { error: "Method not allowed." }, { Allow: allow });
+}
+
+/* ---------- API routes ---------- */
+
+async function handleApi(
+  request: IncomingMessage,
+  response: ServerResponse,
+  pathname: string,
+): Promise<boolean> {
+  if (pathname === "/api/health") {
+    sendJson(response, 200, { ok: true });
+    return true;
+  }
+
+  if (pathname === "/api/auth/register") {
+    if (request.method !== "POST") {
+      methodNotAllowed(response, "POST");
+      return true;
+    }
+
+    const payload = await readJsonBody(request);
+    const username = normalizeUsername(payload.username);
+    const email = normalizeEmail(payload.email);
+    const password = typeof payload.password === "string" ? payload.password : "";
+    const theme = parseThemePreference(payload.theme) ?? "system";
+
+    if (!isValidUsername(username)) {
+      sendJson(response, 400, {
+        error: `Username must be ${USERNAME_MIN_LENGTH}–${USERNAME_MAX_LENGTH} characters using letters, numbers, _ or -.`,
+      });
+      return true;
+    }
+
+    if (!isValidEmail(email)) {
+      sendJson(response, 400, { error: "Enter a valid email address." });
+      return true;
+    }
+
+    if (password.length < PASSWORD_MIN_LENGTH) {
+      sendJson(response, 400, {
+        error: `Password must be at least ${PASSWORD_MIN_LENGTH} characters.`,
+      });
+      return true;
+    }
+
+    if (password.length > PASSWORD_MAX_LENGTH) {
+      sendJson(response, 400, {
+        error: `Password must be ${PASSWORD_MAX_LENGTH} characters or fewer.`,
+      });
+      return true;
+    }
+
+    await runExclusive(async () => {
+      if (store.users.some((user) => user.username === username)) {
+        sendJson(response, 409, {
+          error: "That username is already taken.",
+        });
+        return;
+      }
+
+      if (store.users.some((user) => user.email === email)) {
+        sendJson(response, 409, {
+          error: "An account with that email already exists.",
+        });
+        return;
+      }
+
+      const passwordHash = await hashPassword(password);
+      const user: StoredUser = {
+        id: randomUUID(),
+        username,
+        email,
+        passwordHash,
+        createdAt: Date.now(),
+        theme,
+      };
+
+      store.users.push(user);
+      store.states[user.id] = emptyState();
+
+      // The first account adopts tasks saved before authentication existed.
+      if (store.users.length === 1 && store.legacy) {
+        store.states[user.id] = store.legacy;
+        store.legacy = null;
+      }
+
+      const token = createSession(user.id);
+      await persistStore();
+
+      sendJson(
+        response,
+        200,
+        { user: publicUser(user) },
+        { "Set-Cookie": sessionCookie(token) },
+      );
+    });
+
+    return true;
+  }
+
+  if (pathname === "/api/auth/login") {
+    if (request.method !== "POST") {
+      methodNotAllowed(response, "POST");
+      return true;
+    }
+
+    const payload = await readJsonBody(request);
+    const identifier = normalizeUsername(
+      payload.identifier ?? payload.email ?? payload.username,
+    );
+    const password = typeof payload.password === "string" ? payload.password : "";
+    const key = loginKey(request, identifier);
+
+    if (tooManyFailures(key)) {
+      sendJson(response, 429, {
+        error: "Too many attempts. Try again in a few minutes.",
+      });
+      return true;
+    }
+
+    if (!identifier || !password) {
+      sendJson(response, 400, {
+        error: "Enter your username or email and password.",
+      });
+      return true;
+    }
+
+    await runExclusive(async () => {
+      const user = store.users.find(
+        (entry) =>
+          entry.email === identifier || entry.username === identifier,
+      );
+      const passwordHash = user ? user.passwordHash : dummyPasswordHash;
+      const valid = await verifyPassword(password, passwordHash);
+
+      if (!user || !valid) {
+        recordFailure(key);
+        sendJson(response, 401, {
+          error: "Incorrect username, email, or password.",
+        });
+        return;
+      }
+
+      loginFailures.delete(key);
+      const token = createSession(user.id);
+      await persistStore();
+
+      sendJson(
+        response,
+        200,
+        { user: publicUser(user) },
+        { "Set-Cookie": sessionCookie(token) },
+      );
+    });
+
+    return true;
+  }
+
+  if (pathname === "/api/auth/logout") {
+    if (request.method !== "POST") {
+      methodNotAllowed(response, "POST");
+      return true;
+    }
+
+    await runExclusive(async () => {
+      const current = getSession(request);
+      if (current) {
+        store.sessions = store.sessions.filter(
+          (session) => session.tokenHash !== current.session.tokenHash,
+        );
+        await persistStore();
+      }
+
+      sendJson(
+        response,
+        200,
+        { ok: true },
+        { "Set-Cookie": clearedSessionCookie() },
+      );
+    });
+
+    return true;
+  }
+
+  if (pathname === "/api/auth/me") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response, "GET");
+      return true;
+    }
+
+    const current = getSession(request);
+    sendJson(response, 200, {
+      user: current ? publicUser(current.user) : null,
+    });
+    return true;
+  }
+
+  if (pathname === "/api/auth/theme") {
+    if (request.method !== "PUT" && request.method !== "POST") {
+      methodNotAllowed(response, "PUT, POST");
+      return true;
+    }
+
+    const user = requireUser(request, response);
+    if (!user) return true;
+
+    const payload = await readJsonBody(request);
+    const theme = parseThemePreference(payload.theme);
+
+    if (!theme) {
+      sendJson(response, 400, {
+        error: "Choose light, dark, or system for your theme.",
+      });
+      return true;
+    }
+
+    await runExclusive(async () => {
+      user.theme = theme;
+      await persistStore();
+    });
+
+    sendJson(response, 200, { user: publicUser(user) });
+    return true;
+  }
+
+  const spaceRoute = parseSpacePath(pathname);
+  if (spaceRoute) {
+    const user = requireUser(request, response);
+    if (!user) return true;
+
+    /* ----- List all shared lists for the signed-in user ----- */
+    if (spaceRoute.spaceId === null) {
+      if (request.method === "GET") {
+        sendJson(response, 200, {
+          spaces: userSpaces(user.id).map(publicSpace),
+        });
+        return true;
+      }
+
+      if (request.method === "POST") {
+        const payload = await readJsonBody(request);
+        const name = normalizeSpaceName(payload.name);
+
+        if (!name) {
+          sendJson(response, 400, { error: "Give this shared list a name." });
+          return true;
+        }
+
+        const owned = store.spaces.filter(
+          (space) => space.ownerId === user.id,
+        ).length;
+        if (owned >= MAX_SPACES) {
+          sendJson(response, 400, {
+            error: `You can create up to ${MAX_SPACES} shared lists.`,
+          });
+          return true;
+        }
+
+        const created = await runExclusive(async () => {
+          const space: SpaceRecord = {
+            id: randomUUID(),
+            name,
+            ownerId: user.id,
+            memberIds: [user.id],
+            requests: [],
+            createdAt: Date.now(),
+          };
+          store.spaces.push(space);
+          store.spaceStates[space.id] = emptyState();
+          await persistStore();
+          return space;
+        });
+
+        sendJson(response, 200, { space: publicSpace(created) });
+        return true;
+      }
+
+      methodNotAllowed(response, "GET, POST");
+      return true;
+    }
+
+    const space = findSpaceForUser(spaceRoute.spaceId, user.id);
+    if (!space) {
+      sendJson(response, 404, {
+        error: "That shared list is no longer available.",
+      });
+      return true;
+    }
+
+    /* ----- A single shared list ----- */
+    if (spaceRoute.section === null) {
+      if (request.method === "DELETE") {
+        if (space.ownerId !== user.id) {
+          sendJson(response, 403, {
+            error: "Only the list owner can delete it.",
+          });
+          return true;
+        }
+
+        await runExclusive(async () => {
+          store.spaces = store.spaces.filter((entry) => entry.id !== space.id);
+          delete store.spaceStates[space.id];
+          await persistStore();
+        });
+
+        sendJson(response, 200, { ok: true });
+        return true;
+      }
+
+      if (request.method === "GET") {
+        sendJson(response, 200, { space: publicSpace(space) });
+        return true;
+      }
+
+      methodNotAllowed(response, "GET, DELETE");
+      return true;
+    }
+
+    /* ----- Members ----- */
+    if (spaceRoute.section === "members") {
+      if (spaceRoute.memberId === null) {
+        if (request.method !== "POST") {
+          methodNotAllowed(response, "POST");
+          return true;
+        }
+
+        const payload = await readJsonBody(request);
+        const identifier =
+          payload.identifier ?? payload.username ?? payload.email;
+        const target = findUserByIdentifier(identifier);
+
+        if (!target) {
+          const value = normalizeIdentifier(identifier);
+          sendJson(response, 404, {
+            error: value
+              ? `No account matches “${value}”. Ask them to create an account with that username or email first.`
+              : "Enter a username or email address.",
+          });
+          return true;
+        }
+
+        if (space.memberIds.includes(target.id)) {
+          sendJson(response, 409, {
+            error: `@${target.username} is already in this list.`,
+          });
+          return true;
+        }
+
+        if (space.memberIds.length >= MAX_SPACE_MEMBERS) {
+          sendJson(response, 400, {
+            error: `A shared list can have up to ${MAX_SPACE_MEMBERS} people.`,
+          });
+          return true;
+        }
+
+        // The owner adds people directly. Members ask the owner to approve.
+        if (space.ownerId === user.id) {
+          await runExclusive(async () => {
+            space.memberIds.push(target.id);
+            space.requests = (space.requests ?? []).filter(
+              (entry) => entry.userId !== target.id,
+            );
+            await persistStore();
+          });
+
+          sendJson(response, 200, {
+            space: publicSpace(space),
+            requested: false,
+          });
+          return true;
+        }
+
+        if (target.id === user.id) {
+          sendJson(response, 400, { error: "You are already in this list." });
+          return true;
+        }
+
+        const requests = space.requests ?? [];
+        if (requests.some((entry) => entry.userId === target.id)) {
+          sendJson(response, 409, {
+            error: `A request to add @${target.username} is already waiting for the owner.`,
+          });
+          return true;
+        }
+
+        if (requests.length >= MAX_SPACE_REQUESTS) {
+          sendJson(response, 400, {
+            error: "There are too many pending requests for this list.",
+          });
+          return true;
+        }
+
+        await runExclusive(async () => {
+          space.requests = [
+            ...(space.requests ?? []),
+            {
+              id: randomUUID(),
+              userId: target.id,
+              requestedBy: user.id,
+              createdAt: Date.now(),
+            },
+          ];
+          await persistStore();
+        });
+
+        sendJson(response, 200, {
+          space: publicSpace(space),
+          requested: true,
+        });
+        return true;
+      }
+
+      if (request.method !== "DELETE") {
+        methodNotAllowed(response, "DELETE");
+        return true;
+      }
+
+      const targetId = spaceRoute.memberId;
+      const isOwner = space.ownerId === user.id;
+
+      if (targetId === space.ownerId) {
+        sendJson(response, 400, {
+          error: "The owner can’t leave their own list. Delete it instead.",
+        });
+        return true;
+      }
+
+      if (!space.memberIds.includes(targetId)) {
+        sendJson(response, 404, { error: "That person is not in this list." });
+        return true;
+      }
+
+      if (!isOwner && targetId !== user.id) {
+        sendJson(response, 403, {
+          error: "Only the list owner can remove people.",
+        });
+        return true;
+      }
+
+      await runExclusive(async () => {
+        space.memberIds = space.memberIds.filter((id) => id !== targetId);
+        space.requests = (space.requests ?? []).filter(
+          (entry) =>
+            entry.userId !== targetId && entry.requestedBy !== targetId,
+        );
+        await persistStore();
+      });
+
+      sendJson(response, 200, {
+        space: publicSpace(space),
+        left: targetId === user.id,
+      });
+      return true;
+    }
+
+    /* ----- Member requests awaiting the owner ----- */
+    if (spaceRoute.section === "requests") {
+      if (spaceRoute.memberId === null) {
+        methodNotAllowed(response, "GET");
+        return true;
+      }
+
+      const requestId = spaceRoute.memberId;
+      const pending = (space.requests ?? []).find(
+        (entry) => entry.id === requestId,
+      );
+
+      if (!pending) {
+        sendJson(response, 404, {
+          error: "That membership request is no longer waiting.",
+        });
+        return true;
+      }
+
+      if (spaceRoute.action === "approve") {
+        if (request.method !== "POST") {
+          methodNotAllowed(response, "POST");
+          return true;
+        }
+
+        if (space.ownerId !== user.id) {
+          sendJson(response, 403, {
+            error: "Only the list owner can approve requests.",
+          });
+          return true;
+        }
+
+        if (space.memberIds.length >= MAX_SPACE_MEMBERS) {
+          sendJson(response, 400, {
+            error: `A shared list can have up to ${MAX_SPACE_MEMBERS} people.`,
+          });
+          return true;
+        }
+
+        const target = store.users.find((entry) => entry.id === pending.userId);
+        if (!target) {
+          sendJson(response, 404, {
+            error: "That account no longer exists.",
+          });
+          return true;
+        }
+
+        await runExclusive(async () => {
+          space.requests = (space.requests ?? []).filter(
+            (entry) => entry.id !== requestId,
+          );
+          if (!space.memberIds.includes(target.id)) {
+            space.memberIds.push(target.id);
+          }
+          await persistStore();
+        });
+
+        sendJson(response, 200, { space: publicSpace(space) });
+        return true;
+      }
+
+      if (request.method !== "DELETE") {
+        methodNotAllowed(response, "DELETE");
+        return true;
+      }
+
+      if (space.ownerId !== user.id && pending.requestedBy !== user.id) {
+        sendJson(response, 403, {
+          error: "Only the owner or the person who asked can remove this request.",
+        });
+        return true;
+      }
+
+      await runExclusive(async () => {
+        space.requests = (space.requests ?? []).filter(
+          (entry) => entry.id !== requestId,
+        );
+        await persistStore();
+      });
+
+      sendJson(response, 200, { space: publicSpace(space) });
+      return true;
+    }
+
+    /* ----- Tasks and history for a shared list ----- */
+    if (spaceRoute.section === "state") {
+      if (request.method === "GET" || request.method === "HEAD") {
+        const state = store.spaceStates[space.id] ?? emptyState();
+
+        if (request.method === "HEAD") {
+          response.writeHead(200, { "Cache-Control": "no-store" });
+          response.end();
+          return true;
+        }
+
+        sendJson(response, 200, state);
+        return true;
+      }
+
+      if (request.method === "PUT" || request.method === "POST") {
+        const payload = await readJsonBody(request);
+
+        const data = sanitizeState(payload);
+
+        await runExclusive(async () => {
+          store.spaceStates[space.id] = data;
+          await persistStore();
+        });
+
+        sendJson(response, 200, {
+          ok: true,
+          tasks: data.tasks.length,
+          history: data.history.length,
+        });
+        return true;
+      }
+
+      methodNotAllowed(response, "GET, PUT, POST");
+      return true;
+    }
+
+    sendJson(response, 404, { error: "Unknown API route." });
+    return true;
+  }
+
+  if (pathname === "/api/state") {
+    const user = requireUser(request, response);
+    if (!user) return true;
+
+    if (request.method === "GET" || request.method === "HEAD") {
+      const state = store.states[user.id] ?? emptyState();
+      if (request.method === "HEAD") {
+        response.writeHead(200, { "Cache-Control": "no-store" });
+        response.end();
+        return true;
+      }
+
+      sendJson(response, 200, state);
+      return true;
+    }
+
+    if (request.method === "PUT" || request.method === "POST") {
+      const payload = await readJsonBody(request);
+
+      const data = sanitizeState(payload);
+
+      await runExclusive(async () => {
+        store.states[user.id] = data;
+        await persistStore();
+      });
+
+      sendJson(response, 200, {
+        ok: true,
+        tasks: data.tasks.length,
+        history: data.history.length,
+      });
+      return true;
+    }
+
+    methodNotAllowed(response, "GET, PUT, POST");
+    return true;
+  }
+
+  sendJson(response, 404, { error: "Unknown API route." });
+  return true;
+}
+
+/* ---------- Static files ---------- */
+
+function safeStaticPath(pathname: string): string | null {
+  const decoded = decodeURIComponent(pathname);
+  const relative = decoded === "/" ? "index.html" : decoded.replace(/^\/+/, "");
+  const resolved = path.resolve(distDir, relative);
+
+  if (resolved !== distDir && !resolved.startsWith(distDir + path.sep)) {
+    return null;
+  }
+
+  return resolved;
+}
+
+async function serveFile(
+  response: ServerResponse,
+  filePath: string,
+  pathname: string,
+): Promise<boolean> {
+  try {
+    const info = await stat(filePath);
+    if (!info.isFile()) throw new Error("not a file");
+
+    response.writeHead(200, {
+      "Content-Type":
+        MIME_TYPES[path.extname(filePath).toLowerCase()] ??
+        "application/octet-stream",
+      "Content-Length": info.size,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": pathname.startsWith("/assets/")
+        ? "public, max-age=31536000, immutable"
+        : "no-cache",
+    });
+    createReadStream(filePath).pipe(response);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function serveStaticFile(
+  response: ServerResponse,
+  pathname: string,
+): Promise<void> {
+  const filePath = safeStaticPath(pathname);
+  if (filePath && (await serveFile(response, filePath, pathname))) return;
+
+  // Single-page app fallback.
+  const indexFile = path.join(distDir, "index.html");
+  if (await serveFile(response, indexFile, pathname)) return;
+
+  response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+  response.end("Not found. Run `npm run build` first if using --static.");
+}
+
+/* ---------- Server ---------- */
+
+const server = createServer(
+  async (request: IncomingMessage, response: ServerResponse) => {
+    try {
+      const url = new URL(request.url ?? "/", "http://localhost");
+      const pathname = url.pathname;
+
+      if (pathname.startsWith("/api/")) {
+        await handleApi(request, response, pathname);
+        return;
+      }
+
+      if (serveStatic) {
+        await serveStaticFile(response, pathname);
+        return;
+      }
+
+      response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      response.end("Tally API server. The app is served by Vite in development.");
+    } catch (error: unknown) {
+      console.error("[tally] request failed:", error);
+
+      if (!response.headersSent) {
+        const status = error instanceof HttpError ? error.status : 500;
+        sendJson(response, status, {
+          error:
+            error instanceof HttpError
+              ? error.message
+              : "Could not read or save Tally data.",
+        });
+      } else {
+        response.end();
+      }
+    }
+  },
+);
+
+server.requestTimeout = 30_000;
+
+server.listen(port, "127.0.0.1", () => {
+  console.log(`[tally] data file: ${dataFile}`);
+  console.log(
+    `[tally] API listening on http://127.0.0.1:${port}${
+      serveStatic ? " (serving dist/)" : ""
+    }`,
+  );
+});
+
+function shutdown(signal: string): void {
+  console.log(`[tally] ${signal} received, shutting down.`);
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));

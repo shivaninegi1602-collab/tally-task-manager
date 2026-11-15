@@ -1,0 +1,611 @@
+import {
+  useEffect,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+} from "react";
+import {
+  describeDeadline,
+  formatHistoryDate,
+  normalizeDeadline,
+  type Task,
+  type TaskDraft,
+} from "../lib/storage";
+import type { SpaceMember } from "../lib/api";
+import {
+  CalendarIcon,
+  NoteIcon,
+  PencilIcon,
+  TrashIcon,
+} from "./Icons";
+
+interface TaskItemProps {
+  task: Task;
+  showAuthors?: boolean;
+  members?: SpaceMember[];
+  canAssign?: boolean;
+  currentUserId?: string | null;
+  onAssign?: (id: string, memberId: string | null) => void;
+  onToggle: (id: string, completed: boolean) => void;
+  onProgress: (id: string, progress: number) => void;
+  onLogProgress: (id: string, progress: number, note: string) => void;
+  onUpdate: (id: string, draft: TaskDraft) => void;
+  onDelete: (id: string) => void;
+}
+
+interface DraftState {
+  text: string;
+  description: string;
+  deadline: string;
+}
+
+export default function TaskItem({
+  task,
+  showAuthors = false,
+  members = [],
+  canAssign = false,
+  currentUserId = null,
+  onAssign,
+  onToggle,
+  onProgress,
+  onLogProgress,
+  onUpdate,
+  onDelete,
+}: TaskItemProps) {
+  const [editing, setEditing] = useState(false);
+  const [logging, setLogging] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const [logProgress, setLogProgress] = useState(task.progress);
+  const [logNote, setLogNote] = useState("");
+  // The card slider is a free draft: it only commits through an explicit save.
+  const [draftProgress, setDraftProgress] = useState<number | null>(null);
+  const [draft, setDraft] = useState<DraftState>({
+    text: task.text,
+    description: task.description,
+    deadline: task.deadline ?? "",
+  });
+  const [draftError, setDraftError] = useState(false);
+
+  // Completing, reopening, or switching tasks discards an unsaved slider draft.
+  useEffect(() => {
+    setDraftProgress(null);
+  }, [task.id, task.completed]);
+
+  const deadline = describeDeadline(task.deadline, task.completed);
+  const notes = task.progressNotes;
+  const activity = task.activity;
+  const latestNote = notes[0];
+  const notesId = `task-notes-${task.id}`;
+  const stepsId = `task-steps-${task.id}`;
+  const assignedMember = members.find(
+    (member) => member.id === task.assignedTo,
+  );
+  const assigneeName = task.assignedToName ?? assignedMember?.username ?? null;
+  // Saved progress is a floor: work already done cannot be undone with the slider.
+  const cardProgress = Math.max(
+    task.progress,
+    draftProgress ?? task.progress,
+  );
+  const progressDirty =
+    draftProgress !== null && cardProgress !== task.progress;
+  const canSaveProgress =
+    logNote.trim().length > 0 || logProgress !== task.progress;
+
+  function saveCardProgress() {
+    if (!progressDirty || draftProgress === null) return;
+    onProgress(task.id, draftProgress);
+    setDraftProgress(null);
+  }
+
+  function startEditing() {
+    setDraft({
+      text: task.text,
+      description: task.description,
+      deadline: task.deadline ?? "",
+    });
+    setDraftError(false);
+    setLogging(false);
+    setEditing(true);
+  }
+
+  function cancelEditing() {
+    setEditing(false);
+    setDraftError(false);
+  }
+
+  function handleSave(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const text = draft.text.trim().replace(/\s+/g, " ");
+    if (!text) {
+      setDraftError(true);
+      return;
+    }
+
+    onUpdate(task.id, {
+      text: text.slice(0, 120),
+      description: draft.description.trim().slice(0, 600),
+      deadline: normalizeDeadline(draft.deadline),
+    });
+    setEditing(false);
+    setDraftError(false);
+  }
+
+  function startLogging() {
+    setLogProgress(draftProgress ?? task.progress);
+    setLogNote("");
+    setEditing(false);
+    setLogging(true);
+  }
+
+  function handleLogSave(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (logNote.trim() || logProgress !== task.progress) {
+      onLogProgress(task.id, logProgress, logNote);
+    }
+
+    setDraftProgress(null);
+    setLogging(false);
+    setLogNote("");
+  }
+
+  return (
+    <li
+      className={`task${task.completed ? " is-complete" : ""}`}
+      data-id={task.id}
+    >
+      <input
+        className="task__checkbox"
+        type="checkbox"
+        checked={task.completed}
+        onChange={(event) => onToggle(task.id, event.target.checked)}
+        aria-label={
+          task.completed
+            ? `Mark "${task.text}" as incomplete`
+            : `Mark "${task.text}" as complete`
+        }
+      />
+
+      <div className="task__main">
+        <div className="task__heading">
+          <span className="task__text">{task.text}</span>
+          <div className="task__actions">
+            <button
+              className="task__icon-btn task__edit"
+              type="button"
+              onClick={startEditing}
+              aria-label={`Edit "${task.text}"`}
+              aria-expanded={editing}
+            >
+              <PencilIcon />
+            </button>
+            <button
+              className="task__icon-btn task__delete"
+              type="button"
+              onClick={() => onDelete(task.id)}
+              aria-label={`Delete "${task.text}"`}
+            >
+              <TrashIcon />
+            </button>
+          </div>
+        </div>
+
+        {task.description && (
+          <p className="task__description">{task.description}</p>
+        )}
+
+        <div className="task__meta">
+          {showAuthors && task.createdByName && (
+            <span className="task__author">
+              Added by @{task.createdByName}
+            </span>
+          )}
+          {showAuthors &&
+            (assigneeName ? (
+              <span
+                className={`task__assignee${
+                  task.assignedTo === currentUserId ? " is-you" : ""
+                }`}
+              >
+                Assigned to @{assigneeName}
+                {task.assignedTo === currentUserId ? " (you)" : ""}
+              </span>
+            ) : (
+              <span className="task__assignee task__assignee--empty">
+                Unassigned
+              </span>
+            ))}
+          {deadline ? (
+            <time
+              className={`task__deadline is-${deadline.state}`}
+              dateTime={task.deadline ?? undefined}
+              title={deadline.fullLabel}
+            >
+              <CalendarIcon />
+              {deadline.label}
+            </time>
+          ) : (
+            <span className="task__deadline task__deadline--empty">
+              <CalendarIcon />
+              No deadline
+            </span>
+          )}
+          <span
+            className={`task__progress-value${progressDirty ? " is-draft" : ""}`}
+            aria-hidden="true"
+          >
+            {cardProgress}%
+          </span>
+        </div>
+
+        {canAssign && members.length > 0 && (
+          <label className="task__assign">
+            <span className="task__assign-label">Assign to</span>
+            <select
+              className="task__assign-select"
+              value={task.assignedTo ?? ""}
+              onChange={(event) =>
+                onAssign?.(task.id, event.target.value || null)
+              }
+              aria-label={`Assign "${task.text}" to a team member`}
+            >
+              <option value="">Unassigned</option>
+              {members.map((member) => (
+                <option key={member.id} value={member.id}>
+                  @{member.username}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        <label
+          className={`task__progress${progressDirty ? " is-draft" : ""}`}
+        >
+          <span className="sr-only">Progress for "{task.text}"</span>
+          <input
+            className="task__range"
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            value={cardProgress}
+            onChange={(event) => {
+              const next = Math.max(task.progress, Number(event.target.value));
+              // Keep the thumb at the saved percentage when someone drags backward.
+              if (next !== Number(event.target.value)) {
+                event.target.value = String(next);
+              }
+              setDraftProgress(next === task.progress ? null : next);
+            }}
+            style={{ "--fill": `${cardProgress}%` } as CSSProperties}
+            title={
+              task.progress > 0
+                ? `Saved at ${task.progress}% — progress can only go up`
+                : undefined
+            }
+            aria-valuetext={`${cardProgress}%${
+              progressDirty ? " (unsaved)" : ""
+            } complete`}
+          />
+        </label>
+
+        {progressDirty && (
+          <div
+            className="task__progress-draft"
+            role="group"
+            aria-label="Unsaved progress"
+          >
+            <span className="task__progress-draft-label">
+              Unsaved · {cardProgress}%
+            </span>
+            <div className="task__progress-draft-actions">
+              <button
+                className="btn-ghost task__progress-discard"
+                type="button"
+                onClick={() => setDraftProgress(null)}
+              >
+                Discard
+              </button>
+              <button
+                className="btn-save task__progress-save"
+                type="button"
+                onClick={saveCardProgress}
+              >
+                Save progress
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="task__progress-actions">
+          <button
+            className="task__text-btn task__log-btn"
+            type="button"
+            onClick={startLogging}
+            aria-expanded={logging}
+          >
+            <NoteIcon />
+            Log progress
+          </button>
+          {notes.length > 0 && (
+            <button
+              className="task__text-btn task__notes-toggle"
+              type="button"
+              onClick={() => setNotesOpen((open) => !open)}
+              aria-expanded={notesOpen}
+              aria-controls={notesId}
+            >
+              {notesOpen ? "Hide notes" : `Notes (${notes.length})`}
+            </button>
+          )}
+          {activity.length > 0 && (
+            <button
+              className="task__text-btn task__steps-toggle"
+              type="button"
+              onClick={() => setStepsOpen((open) => !open)}
+              aria-expanded={stepsOpen}
+              aria-controls={stepsId}
+            >
+              {stepsOpen
+                ? "Hide progress steps"
+                : `Progress steps (${activity.length})`}
+            </button>
+          )}
+        </div>
+
+        {stepsOpen && activity.length > 0 && (
+          <ol className="task__activity" id={stepsId}>
+            {[...activity].reverse().map((step) => {
+              const stepDate = new Date(step.createdAt);
+              const stepDateValid = !Number.isNaN(stepDate.getTime());
+
+              return (
+                <li
+                  className={`task__activity-item is-${step.type}`}
+                  key={step.id}
+                >
+                  <span className="task__activity-dot" aria-hidden="true" />
+                  <div className="task__activity-body">
+                    <p className="task__activity-message">{step.message}</p>
+                    <div className="task__activity-meta">
+                      <span className="task__note-progress">
+                        {step.progress}%
+                      </span>
+                      {showAuthors && step.username && (
+                        <span className="task__note-author">
+                          @{step.username}
+                        </span>
+                      )}
+                      <time
+                        className="task__note-time"
+                        dateTime={
+                          stepDateValid ? stepDate.toISOString() : undefined
+                        }
+                      >
+                        {stepDateValid
+                          ? formatHistoryDate(stepDate)
+                          : "Time unavailable"}
+                      </time>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+
+        {notes.length > 0 && (
+          <div className="task__notes" id={notesId}>
+            {notesOpen ? (
+              <ol className="task__note-list">
+                {notes.map((note) => {
+                  const noteDate = new Date(note.createdAt);
+                  const validDate = !Number.isNaN(noteDate.getTime());
+
+                  return (
+                    <li className="task__note" key={note.id}>
+                      <div className="task__note-head">
+                        <span className="task__note-progress">
+                          {note.progress}%
+                        </span>
+                        <span className="task__note-meta">
+                          {showAuthors && note.username && (
+                            <span className="task__note-author">
+                              @{note.username}
+                            </span>
+                          )}
+                          <time
+                            className="task__note-time"
+                            dateTime={validDate ? noteDate.toISOString() : undefined}
+                          >
+                            {validDate
+                              ? formatHistoryDate(noteDate)
+                              : "Time unavailable"}
+                          </time>
+                        </span>
+                      </div>
+                      <p className="task__note-text">{note.note}</p>
+                    </li>
+                  );
+                })}
+              </ol>
+            ) : (
+              <p className="task__note-preview">
+                <span className="task__note-progress">
+                  {latestNote.progress}%
+                </span>
+                {showAuthors && latestNote.username && (
+                  <span className="task__note-author">
+                    @{latestNote.username}
+                  </span>
+                )}
+                <span className="task__note-preview-text">
+                  {latestNote.note}
+                </span>
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {logging && (
+        <form
+          className="task-editor progress-editor"
+          onSubmit={handleLogSave}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              setLogging(false);
+            }
+          }}
+        >
+          <div className="task-editor__fields">
+            <label className="field">
+              <span className="field__label">
+                Progress · {logProgress}%
+              </span>
+              <input
+                className="task__range"
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={logProgress}
+                onChange={(event) => {
+                  const next = Math.max(
+                    task.progress,
+                    Number(event.target.value),
+                  );
+                  if (next !== Number(event.target.value)) {
+                    event.target.value = String(next);
+                  }
+                  setLogProgress(next);
+                }}
+                style={{ "--fill": `${logProgress}%` } as CSSProperties}
+                aria-valuetext={`${logProgress}% complete`}
+              />
+              <span className="field__hint">
+                {task.progress > 0
+                  ? `Saved at ${task.progress}%. Progress can only go up.`
+                  : "Progress can only go up once it is saved."}
+              </span>
+            </label>
+
+            <label className="field">
+              <span className="field__label">What did you get done?</span>
+              <textarea
+                className="field__input field__textarea"
+                rows={3}
+                value={logNote}
+                onChange={(event) => setLogNote(event.target.value)}
+                maxLength={500}
+                placeholder="Optional: describe what changed with this update…"
+              />
+            </label>
+          </div>
+
+          <div className="task-editor__actions">
+            <button
+              className="btn-ghost"
+              type="button"
+              onClick={() => setLogging(false)}
+            >
+              Cancel
+            </button>
+            <button
+              className="btn-save"
+              type="submit"
+              disabled={!canSaveProgress}
+            >
+              Save progress
+            </button>
+          </div>
+        </form>
+      )}
+
+      {editing && (
+        <form
+          className="task-editor"
+          onSubmit={handleSave}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              cancelEditing();
+            }
+          }}
+        >
+          <div className="task-editor__fields">
+            <label className="field">
+              <span className="field__label">Task</span>
+              <input
+                className="field__input"
+                type="text"
+                value={draft.text}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    text: event.target.value,
+                  }))
+                }
+                maxLength={120}
+                autoFocus
+                aria-invalid={draftError}
+              />
+            </label>
+
+            <label className="field">
+              <span className="field__label">Description</span>
+              <textarea
+                className="field__input field__textarea"
+                rows={3}
+                value={draft.description}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    description: event.target.value,
+                  }))
+                }
+                maxLength={600}
+                placeholder="Add notes, links, or details…"
+              />
+            </label>
+
+            <label className="field field--deadline">
+              <span className="field__label">Deadline</span>
+              <input
+                className="field__input"
+                type="datetime-local"
+                step={60}
+                value={draft.deadline}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    deadline: event.target.value,
+                  }))
+                }
+              />
+            </label>
+          </div>
+
+          {draftError && (
+            <p className="task-editor__error" role="alert">
+              Give this task a name.
+            </p>
+          )}
+
+          <div className="task-editor__actions">
+            <button className="btn-ghost" type="button" onClick={cancelEditing}>
+              Cancel
+            </button>
+            <button className="btn-save" type="submit">
+              Save changes
+            </button>
+          </div>
+        </form>
+      )}
+    </li>
+  );
+}

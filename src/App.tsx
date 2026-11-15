@@ -1,0 +1,1451 @@
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
+import HistoryDialog from "./components/HistoryDialog";
+import AuthScreen from "./components/AuthScreen";
+import SpaceDialog from "./components/SpaceDialog";
+import TaskItem from "./components/TaskItem";
+import ThemeSwitch from "./components/ThemeSwitch";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ClockIcon,
+  LockIcon,
+  LogoutIcon,
+  PlusIcon,
+  UsersIcon,
+} from "./components/Icons";
+import {
+  MAX_HISTORY,
+  MAX_PROGRESS_NOTES,
+  appendActivity,
+  clearLegacyData,
+  createActivity,
+  createId,
+  describeDeadline,
+  formatToday,
+  normalizeDeadline,
+  parseDeadlineDate,
+  readLegacyData,
+  type Filter,
+  type HistoryEntry,
+  type ProgressNote,
+  type Task,
+  type TaskActivity,
+  type TaskDraft,
+} from "./lib/storage";
+import {
+  ApiError,
+  fetchData,
+  fetchSession,
+  fetchSpaces,
+  flushData,
+  logout,
+  saveData,
+  updateTheme,
+  type AuthUser,
+  type Space,
+  type ThemePreference,
+} from "./lib/api";
+import {
+  applyTheme,
+  cacheTheme,
+  readCachedTheme,
+  watchSystemTheme,
+} from "./lib/theme";
+
+const filterOptions: Array<{ key: Filter; label: string }> = [
+  { key: "all", label: "All" },
+  { key: "overdue", label: "Overdue" },
+  { key: "active", label: "Active" },
+  { key: "completed", label: "Done" },
+];
+
+function isTaskOverdue(task: Task): boolean {
+  return describeDeadline(task.deadline, task.completed)?.state === "overdue";
+}
+
+/** Deadlines are stored as local `YYYY-MM-DDTHH:mm` strings. */
+function deadlineTimestamp(task: Task): number | null {
+  if (!task.deadline) return null;
+  const date = parseDeadlineDate(task.deadline);
+  return date ? date.getTime() : null;
+}
+
+/**
+ * Active tasks first, then by nearest deadline. Tasks without a deadline sit
+ * below dated ones, and completed tasks settle beneath everything still open.
+ */
+function compareTasksByDeadline(a: Task, b: Task): number {
+  if (a.completed !== b.completed) return a.completed ? 1 : -1;
+
+  const aTime = deadlineTimestamp(a);
+  const bTime = deadlineTimestamp(b);
+
+  if (aTime === null && bTime === null) return 0;
+  if (aTime === null) return 1;
+  if (bTime === null) return -1;
+  return aTime - bTime;
+}
+
+type PendingFocus = { id?: string; index: number } | "input";
+
+function escapeSelector(value: string): string {
+  if (window.CSS && typeof window.CSS.escape === "function") {
+    return window.CSS.escape(value);
+  }
+  return value.replace(/["\\]/g, "\\$&");
+}
+
+export default function App() {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [theme, setTheme] = useState<ThemePreference>(() => readCachedTheme());
+  const [authNotice, setAuthNotice] = useState("");
+  const [signingOut, setSigningOut] = useState(false);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [ready, setReady] = useState(false);
+  const [storageError, setStorageError] = useState(false);
+  const [spaces, setSpaces] = useState<Space[]>([]);
+  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
+  const [dataKey, setDataKey] = useState<string | null>(null);
+  const [spaceDialog, setSpaceDialog] = useState<"create" | "manage" | null>(
+    null,
+  );
+  const [spaceNotice, setSpaceNotice] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [inputValue, setInputValue] = useState("");
+  const [descriptionValue, setDescriptionValue] = useState("");
+  const [deadlineValue, setDeadlineValue] = useState("");
+  const [assigneeValue, setAssigneeValue] = useState("");
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [inputError, setInputError] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+
+  const inputRef = useRef<HTMLInputElement>(null);
+  const taskListRef = useRef<HTMLUListElement>(null);
+  const pendingFocusRef = useRef<PendingFocus | null>(null);
+  const announceTimerRef = useRef<number | undefined>(undefined);
+
+  const today = useMemo(() => formatToday(), []);
+
+  const activeSpace = useMemo(
+    () => spaces.find((space) => space.id === activeSpaceId) ?? null,
+    [spaces, activeSpaceId],
+  );
+  const spaceKey = activeSpaceId ? `space:${activeSpaceId}` : "personal";
+  const showAuthors = activeSpace !== null;
+  const isSpaceOwner = activeSpace?.ownerId === user?.id;
+  const pendingRequestCount = activeSpace?.requests.length ?? 0;
+
+  const visibleTasks = useMemo(() => {
+    let filtered = tasks;
+    if (filter === "overdue") filtered = tasks.filter(isTaskOverdue);
+    else if (filter === "active") {
+      filtered = tasks.filter((task) => !task.completed);
+    } else if (filter === "completed") {
+      filtered = tasks.filter((task) => task.completed);
+    }
+
+    // [...filtered] keeps the sort stable without mutating the source array.
+    return [...filtered].sort(compareTasksByDeadline);
+  }, [filter, tasks]);
+
+  const completedCount = useMemo(
+    () => tasks.filter((task) => task.completed).length,
+    [tasks],
+  );
+  const overdueCount = useMemo(
+    () => tasks.filter(isTaskOverdue).length,
+    [tasks],
+  );
+  const activeCount = tasks.length - completedCount;
+  const percent =
+    tasks.length === 0 ? 0 : Math.round((completedCount / tasks.length) * 100);
+
+  const summary =
+    tasks.length === 0
+      ? "No tasks yet"
+      : activeCount === 0
+        ? "All done — nice work"
+        : `${activeCount} ${activeCount === 1 ? "task" : "tasks"} left · ${completedCount} done`;
+
+  const historyBadge = history.length > 99 ? "99+" : String(history.length);
+  const historyLabel =
+    history.length === 0
+      ? `History ${historyBadge}: no completions yet`
+      : `History ${historyBadge}: ${history.length} ${
+          history.length === 1 ? "completion" : "completions"
+        } saved`;
+
+  const emptyMessage = !ready
+    ? {
+        title: "Loading your tasks…",
+        text: "Fetching your saved list from the local server.",
+      }
+    : filter === "active" && tasks.length > 0
+      ? {
+          title: "All clear",
+          text: "Nothing left on your list. Take a breath.",
+        }
+      : filter === "overdue" && tasks.length > 0
+        ? {
+            title: "Nothing overdue",
+            text: "No deadlines have passed. Nicely paced.",
+          }
+        : filter === "completed" && tasks.length > 0
+          ? {
+              title: "Nothing finished yet",
+              text: "Check off a task and it will show up here.",
+            }
+          : tasks.length === 0
+            ? activeSpace
+              ? {
+                  title: "An empty shared list",
+                  text: "Add the first task for everyone here.",
+                }
+              : {
+                  title: "A fresh page",
+                  text: "Add your first task above. Small steps count.",
+                }
+            : {
+                title: "Nothing here",
+                text: "Add a task above to get started.",
+              };
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    if (theme !== "system") return;
+    return watchSystemTheme(() => applyTheme("system"));
+  }, [theme]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    fetchSession()
+      .then((session) => {
+        if (cancelled) return;
+        setUser(session);
+        if (session) {
+          setTheme(session.theme);
+          cacheTheme(session.theme);
+          applyTheme(session.theme);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAuthNotice(
+            "Can't reach the local data server. Start it with `npm run dev`, then try again.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setAuthChecked(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setSpaces([]);
+      setActiveSpaceId(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    fetchSpaces()
+      .then((list) => {
+        if (cancelled) return;
+        setSpaces(list);
+        setActiveSpaceId((current) =>
+          current && list.some((space) => space.id === current)
+            ? current
+            : null,
+        );
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        if (error instanceof ApiError && error.status === 401) {
+          expireSession();
+          return;
+        }
+        setSpaceNotice("Can't load your shared lists right now.");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) {
+      setTasks([]);
+      setHistory([]);
+      setReady(false);
+      setDataKey(null);
+      return;
+    }
+
+    let cancelled = false;
+    const spaceId = activeSpaceId;
+    const key = spaceId ? `space:${spaceId}` : "personal";
+
+    setReady(false);
+    setDataKey(null);
+    setTasks([]);
+    setHistory([]);
+    setStorageError(false);
+
+    async function load() {
+      try {
+        const data = await fetchData(spaceId);
+        let next = data;
+
+        if (spaceId === null) {
+          const legacy = readLegacyData();
+          const serverEmpty =
+            data.tasks.length === 0 && data.history.length === 0;
+
+          if (serverEmpty && legacy) {
+            next = legacy;
+            await saveData(next, null);
+          }
+        }
+
+        if (cancelled) return;
+        setTasks(next.tasks);
+        setHistory(next.history);
+        setDataKey(key);
+        setReady(true);
+      } catch (error) {
+        if (cancelled) return;
+
+        if (error instanceof ApiError && error.status === 401) {
+          expireSession();
+          return;
+        }
+
+        if (
+          spaceId !== null &&
+          error instanceof ApiError &&
+          error.status === 404
+        ) {
+          handleSpaceGone(spaceId);
+          return;
+        }
+
+        const legacy = spaceId === null ? readLegacyData() : null;
+        if (legacy) {
+          setTasks(legacy.tasks);
+          setHistory(legacy.history);
+        }
+        setStorageError(true);
+        setDataKey(key);
+        setReady(true);
+      }
+    }
+
+    void load();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, activeSpaceId]);
+
+  useEffect(() => {
+    if (!user || !ready || dataKey !== spaceKey) return;
+
+    const spaceId = activeSpaceId;
+    const timer = window.setTimeout(() => {
+      saveData({ tasks, history }, spaceId)
+        .then(() => {
+          if (spaceId === null) clearLegacyData();
+          setStorageError(false);
+        })
+        .catch((error) => {
+          if (error instanceof ApiError && error.status === 401) {
+            expireSession();
+            return;
+          }
+          if (
+            spaceId !== null &&
+            error instanceof ApiError &&
+            error.status === 404
+          ) {
+            handleSpaceGone(spaceId);
+            return;
+          }
+          setStorageError(true);
+        });
+    }, 200);
+
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tasks, history, ready, user, dataKey, spaceKey, activeSpaceId]);
+
+  useEffect(() => {
+    if (!user || !ready || dataKey !== spaceKey) return;
+
+    const spaceId = activeSpaceId;
+    const handlePageHide = () => flushData({ tasks, history }, spaceId);
+    window.addEventListener("pagehide", handlePageHide);
+
+    return () => window.removeEventListener("pagehide", handlePageHide);
+  }, [tasks, history, ready, user, dataKey, spaceKey, activeSpaceId]);
+
+  useEffect(() => {
+    return () => window.clearTimeout(announceTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+
+    pendingFocusRef.current = null;
+
+    if (pending === "input") {
+      inputRef.current?.focus({ preventScroll: true });
+      return;
+    }
+
+    const list = taskListRef.current;
+    if (!list) {
+      inputRef.current?.focus({ preventScroll: true });
+      return;
+    }
+
+    if (pending.id) {
+      const currentTask = list.querySelector<HTMLInputElement>(
+        `.task[data-id="${escapeSelector(pending.id)}"] .task__checkbox`,
+      );
+      if (currentTask) {
+        currentTask.focus({ preventScroll: true });
+        return;
+      }
+    }
+
+    const checkboxes = list.querySelectorAll<HTMLInputElement>(".task__checkbox");
+    if (checkboxes.length > 0) {
+      checkboxes[Math.min(pending.index, checkboxes.length - 1)].focus({
+        preventScroll: true,
+      });
+    } else {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [filter, tasks]);
+
+  function announce(message: string) {
+    window.clearTimeout(announceTimerRef.current);
+    setAnnouncement("");
+    announceTimerRef.current = window.setTimeout(() => {
+      setAnnouncement(message);
+    }, 30);
+  }
+
+  function clearAnnouncement() {
+    window.clearTimeout(announceTimerRef.current);
+    setAnnouncement("");
+  }
+
+  function expireSession() {
+    setUser(null);
+    setTasks([]);
+    setHistory([]);
+    setReady(false);
+    setDataKey(null);
+    setStorageError(false);
+    setSpaces([]);
+    setActiveSpaceId(null);
+    setSpaceDialog(null);
+    setSpaceNotice("");
+    setAssigneeValue("");
+    clearAnnouncement();
+    setAuthNotice("Your session expired. Please sign in again.");
+  }
+
+  function selectSpace(spaceId: string | null) {
+    if (spaceId === activeSpaceId) return;
+
+    if (user && ready && dataKey === spaceKey) {
+      void saveData({ tasks, history }, activeSpaceId).catch(() => {
+        // The switch should still happen if the last save fails.
+      });
+    }
+
+    setSpaceNotice("");
+    clearAnnouncement();
+    setAssigneeValue("");
+    setActiveSpaceId(spaceId);
+  }
+
+  function handleSpaceGone(spaceId: string) {
+    setSpaces((current) => current.filter((space) => space.id !== spaceId));
+    setActiveSpaceId((current) => (current === spaceId ? null : current));
+    setSpaceDialog((current) => (current === "manage" ? null : current));
+    setSpaceNotice("You no longer have access to that shared list.");
+    setAssigneeValue("");
+    clearAnnouncement();
+  }
+
+  function handleSpaceCreated(space: Space) {
+    setSpaces((current) =>
+      current.some((entry) => entry.id === space.id)
+        ? current
+        : [...current, space],
+    );
+    setSpaceNotice("");
+    clearAnnouncement();
+    setAssigneeValue("");
+    setActiveSpaceId(space.id);
+  }
+
+  function handleSpaceUpdated(space: Space) {
+    setSpaces((current) =>
+      current.map((entry) => (entry.id === space.id ? space : entry)),
+    );
+  }
+
+  function handleSpaceRemoved(spaceId: string) {
+    setSpaces((current) => current.filter((space) => space.id !== spaceId));
+    setActiveSpaceId((current) => (current === spaceId ? null : current));
+    setSpaceDialog(null);
+    setSpaceNotice("");
+    setAssigneeValue("");
+    clearAnnouncement();
+  }
+
+  function handleThemeChange(nextTheme: ThemePreference) {
+    setTheme(nextTheme);
+    cacheTheme(nextTheme);
+    applyTheme(nextTheme);
+
+    if (!user) return;
+    const accountId = user.id;
+
+    updateTheme(nextTheme)
+      .then((updated) => {
+        setUser((current) =>
+          current && current.id === accountId ? updated : current,
+        );
+      })
+      .catch((error) => {
+        if (error instanceof ApiError && error.status === 401) {
+          expireSession();
+        }
+        // Otherwise the choice stays for this browser until the next change.
+      });
+  }
+
+  async function handleLogout() {
+    if (signingOut) return;
+    setSigningOut(true);
+
+    if (ready && dataKey === spaceKey) {
+      try {
+        await saveData({ tasks, history }, activeSpaceId);
+      } catch {
+        // The server may already be gone; signing out should still work.
+      }
+    }
+
+    try {
+      await logout();
+    } catch {
+      // Clear the local session even if the request fails.
+    }
+
+    setUser(null);
+    setTasks([]);
+    setHistory([]);
+    setReady(false);
+    setDataKey(null);
+    setStorageError(false);
+    setSpaces([]);
+    setActiveSpaceId(null);
+    setSpaceDialog(null);
+    setSpaceNotice("");
+    setAssigneeValue("");
+    clearAnnouncement();
+    setAuthNotice("");
+    setSigningOut(false);
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const text = inputValue.trim().replace(/\s+/g, " ");
+    if (!text) {
+      setInputError(true);
+      inputRef.current?.focus();
+      return;
+    }
+
+    const now = Date.now();
+    const assignee = isSpaceOwner
+      ? (activeSpace?.members.find((member) => member.id === assigneeValue) ??
+        null)
+      : null;
+    const activity: TaskActivity[] = [
+      createActivity({
+        type: "created",
+        progress: 0,
+        message: "Task created",
+        createdAt: now,
+        userId: user?.id ?? null,
+        username: user?.username ?? null,
+      }),
+    ];
+
+    if (assignee) {
+      activity.push(
+        createActivity({
+          type: "assigned",
+          progress: 0,
+          message: `Assigned to @${assignee.username}`,
+          createdAt: now,
+          userId: user?.id ?? null,
+          username: user?.username ?? null,
+        }),
+      );
+    }
+
+    const task: Task = {
+      id: createId(),
+      text: text.slice(0, 120),
+      description: descriptionValue.trim().slice(0, 600),
+      deadline: normalizeDeadline(deadlineValue),
+      progress: 0,
+      progressNotes: [],
+      activity,
+      completed: false,
+      createdAt: now,
+      completedAt: null,
+      createdBy: user?.id ?? null,
+      createdByName: user?.username ?? null,
+      assignedTo: assignee?.id ?? null,
+      assignedToName: assignee?.username ?? null,
+    };
+
+    setTasks((current) => [task, ...current]);
+    setFilter("all");
+    setInputValue("");
+    setDescriptionValue("");
+    setDeadlineValue("");
+    setAssigneeValue("");
+    setDetailsOpen(false);
+    setInputError(false);
+    announce(`Task added: ${task.text}`);
+    inputRef.current?.focus();
+  }
+
+  function handleInputChange(event: ChangeEvent<HTMLInputElement>) {
+    setInputValue(event.target.value);
+    if (inputError) setInputError(false);
+  }
+
+  function handleToggle(id: string, completed: boolean) {
+    const index = visibleTasks.findIndex((task) => task.id === id);
+    const task = tasks.find((entry) => entry.id === id);
+    if (!task || task.completed === completed) return;
+
+    const now = Date.now();
+    const completedAt = completed ? now : null;
+    const event = createActivity({
+      type: completed ? "completed" : "reopened",
+      progress: completed ? 100 : 0,
+      message: completed ? "Completed the task" : "Reopened the task",
+      createdAt: now,
+      userId: user?.id ?? null,
+      username: user?.username ?? null,
+    });
+    const activity = appendActivity(task.activity, event);
+
+    setTasks((current) =>
+      current.map((entry) =>
+        entry.id === id
+          ? {
+              ...entry,
+              completed,
+              completedAt,
+              progress: completed ? 100 : 0,
+              activity,
+            }
+          : entry,
+      ),
+    );
+
+    if (completed && completedAt !== null) {
+      const entry: HistoryEntry = {
+        id: createId(),
+        taskId: task.id,
+        text: task.text,
+        description: task.description,
+        deadline: task.deadline,
+        progress: 100,
+        activity,
+        completedAt,
+        userId: user?.id ?? null,
+        username: user?.username ?? null,
+        createdBy: task.createdBy,
+        createdByName: task.createdByName,
+        assignedTo: task.assignedTo,
+        assignedToName: task.assignedToName,
+      };
+      setHistory((current) => [entry, ...current].slice(0, MAX_HISTORY));
+    }
+
+    pendingFocusRef.current = {
+      id,
+      index: Math.max(index, 0),
+    };
+
+    announce(
+      completed
+        ? `Completed and saved to history: ${task.text}`
+        : `Marked incomplete: ${task.text}`,
+    );
+  }
+
+  function applyProgressUpdate(task: Task, nextProgress: number, note: string) {
+    const requested = Math.max(0, Math.min(100, Math.round(nextProgress)));
+    // Saved progress only moves forward. Reopening the task is the deliberate reset.
+    const progress = Math.max(task.progress, requested);
+    const completed = progress === 100;
+    const now = Date.now();
+    const completedAt = completed
+      ? (task.completed ? task.completedAt : now)
+      : null;
+    const noteText = note.trim().slice(0, 500);
+    const progressChanged =
+      progress !== task.progress || completed !== task.completed;
+
+    if (!progressChanged && !noteText) return;
+
+    const events: TaskActivity[] = [];
+
+    if (completed && !task.completed) {
+      events.push(
+        createActivity({
+          type: "completed",
+          progress: 100,
+          message: "Completed the task",
+          createdAt: now,
+          userId: user?.id ?? null,
+          username: user?.username ?? null,
+        }),
+      );
+    } else if (!completed && task.completed) {
+      events.push(
+        createActivity({
+          type: "reopened",
+          progress,
+          message: `Reopened at ${progress}%`,
+          createdAt: now,
+          userId: user?.id ?? null,
+          username: user?.username ?? null,
+        }),
+      );
+    } else if (progressChanged) {
+      events.push(
+        createActivity({
+          type: "progress",
+          progress,
+          message: `Progress updated to ${progress}%`,
+          createdAt: now,
+          userId: user?.id ?? null,
+          username: user?.username ?? null,
+        }),
+      );
+    }
+
+    const noteEntry: ProgressNote | null = noteText
+      ? {
+          id: createId(),
+          progress,
+          note: noteText,
+          createdAt: now,
+          userId: user?.id ?? null,
+          username: user?.username ?? null,
+        }
+      : null;
+
+    if (noteText) {
+      events.push(
+        createActivity({
+          type: "note",
+          progress,
+          message: noteText,
+          createdAt: now,
+          userId: user?.id ?? null,
+          username: user?.username ?? null,
+        }),
+      );
+    }
+
+    const activity = events.reduce(
+      (current, event) => appendActivity(current, event),
+      task.activity,
+    );
+
+    setTasks((current) =>
+      current.map((entry) =>
+        entry.id === task.id
+          ? {
+              ...entry,
+              progress,
+              completed,
+              completedAt,
+              activity,
+              progressNotes: noteEntry
+                ? [noteEntry, ...entry.progressNotes].slice(
+                    0,
+                    MAX_PROGRESS_NOTES,
+                  )
+                : entry.progressNotes,
+            }
+          : entry,
+      ),
+    );
+
+    if (completed && !task.completed) {
+      const historyEntry: HistoryEntry = {
+        id: createId(),
+        taskId: task.id,
+        text: task.text,
+        description: task.description,
+        deadline: task.deadline,
+        progress: 100,
+        activity,
+        completedAt: now,
+        userId: user?.id ?? null,
+        username: user?.username ?? null,
+        createdBy: task.createdBy,
+        createdByName: task.createdByName,
+        assignedTo: task.assignedTo,
+        assignedToName: task.assignedToName,
+      };
+      setHistory((current) =>
+        [historyEntry, ...current].slice(0, MAX_HISTORY),
+      );
+      announce(`Completed and saved to history: ${task.text}`);
+    } else if (!completed && task.completed) {
+      announce(`Marked incomplete: ${task.text}`);
+    } else if (noteEntry) {
+      announce(`Progress note added at ${progress}%: ${task.text}`);
+    } else {
+      announce(`Progress updated to ${progress}%: ${task.text}`);
+    }
+  }
+
+  function handleProgress(id: string, value: number) {
+    const task = tasks.find((entry) => entry.id === id);
+    if (!task) return;
+
+    applyProgressUpdate(task, value, "");
+  }
+
+  function handleLogProgress(id: string, progress: number, note: string) {
+    const task = tasks.find((entry) => entry.id === id);
+    if (!task) return;
+
+    applyProgressUpdate(task, progress, note);
+  }
+
+  function handleUpdate(id: string, draft: TaskDraft) {
+    const task = tasks.find((entry) => entry.id === id);
+    if (!task) return;
+
+    const changes: string[] = [];
+    if (draft.text !== task.text) changes.push("title");
+    if (draft.description !== task.description) changes.push("description");
+    if ((draft.deadline ?? null) !== (task.deadline ?? null)) {
+      changes.push("deadline");
+    }
+
+    const event = createActivity({
+      type: "edited",
+      progress: task.progress,
+      message:
+        changes.length > 0
+          ? `Updated the ${changes.join(", ")}`
+          : "Saved task details",
+      userId: user?.id ?? null,
+      username: user?.username ?? null,
+    });
+
+    setTasks((current) =>
+      current.map((entry) =>
+        entry.id === id
+          ? {
+              ...entry,
+              ...draft,
+              activity: appendActivity(entry.activity, event),
+            }
+          : entry,
+      ),
+    );
+    announce(`Updated: ${draft.text}`);
+  }
+
+  function handleAssign(id: string, memberId: string | null) {
+    if (!activeSpace || !isSpaceOwner) return;
+
+    const task = tasks.find((entry) => entry.id === id);
+    if (!task) return;
+
+    const member = memberId
+      ? (activeSpace.members.find((entry) => entry.id === memberId) ?? null)
+      : null;
+    if (memberId && !member) return;
+
+    const message = member
+      ? `Assigned to @${member.username}`
+      : "Removed the assignee";
+    const event = createActivity({
+      type: "assigned",
+      progress: task.progress,
+      message,
+      userId: user?.id ?? null,
+      username: user?.username ?? null,
+    });
+
+    setTasks((current) =>
+      current.map((entry) =>
+        entry.id === id
+          ? {
+              ...entry,
+              assignedTo: member?.id ?? null,
+              assignedToName: member?.username ?? null,
+              activity: appendActivity(entry.activity, event),
+            }
+          : entry,
+      ),
+    );
+    announce(`${message}: ${task.text}`);
+  }
+
+  function handleDelete(id: string) {
+    const index = visibleTasks.findIndex((task) => task.id === id);
+    const task = tasks.find((entry) => entry.id === id);
+    if (!task) return;
+
+    setTasks((current) => current.filter((entry) => entry.id !== id));
+    pendingFocusRef.current = { index: Math.max(index, 0) };
+    announce(`Deleted: ${task.text}`);
+  }
+
+  function handleClearCompleted() {
+    if (completedCount === 0) return;
+
+    setTasks((current) => current.filter((task) => !task.completed));
+    pendingFocusRef.current = "input";
+    announce(
+      `Cleared ${completedCount} completed ${
+        completedCount === 1 ? "task" : "tasks"
+      }`,
+    );
+  }
+
+  function handleClearHistory() {
+    const removed = history.length;
+    setHistory([]);
+    announce(
+      `History cleared: ${removed} ${
+        removed === 1 ? "completion" : "completions"
+      } removed`,
+    );
+  }
+
+  if (!authChecked) {
+    return (
+      <>
+        <div className="backdrop" aria-hidden="true">
+          <span className="orb orb--peach" />
+          <span className="orb orb--sage" />
+          <span className="orb orb--sand" />
+        </div>
+
+        <main className="app app--auth">
+          <header className="auth__brand">
+            <span className="brand__mark" aria-hidden="true">
+              <CheckIcon />
+            </span>
+            <span className="brand__name">Tally</span>
+          </header>
+          <p className="auth__loading" role="status">
+            Loading Tally…
+          </p>
+        </main>
+      </>
+    );
+  }
+
+  if (!user) {
+    return (
+      <AuthScreen
+        notice={authNotice}
+        theme={theme}
+        onThemeChange={handleThemeChange}
+        onAuthenticated={(nextUser) => {
+          setAuthNotice("");
+          clearAnnouncement();
+          setUser(nextUser);
+          setTheme(nextUser.theme);
+          cacheTheme(nextUser.theme);
+          applyTheme(nextUser.theme);
+        }}
+      />
+    );
+  }
+
+  return (
+    <>
+      <div className="backdrop" aria-hidden="true">
+        <span className="orb orb--peach" />
+        <span className="orb orb--sage" />
+        <span className="orb orb--sand" />
+      </div>
+
+      <main className="app app--workspace">
+        <header className="app__header">
+          <div className="brand">
+            <span className="brand__mark" aria-hidden="true">
+              <CheckIcon />
+            </span>
+            <span className="brand__name">Tally</span>
+          </div>
+
+          <div className="header__actions">
+            <p className="today">{today}</p>
+            <ThemeSwitch value={theme} onChange={handleThemeChange} />
+            <span
+              className="account"
+              title={`Signed in as @${user.username} (${user.email})`}
+            >
+              <span className="account__avatar" aria-hidden="true">
+                {user.username.charAt(0).toUpperCase()}
+              </span>
+              <span className="account__email">@{user.username}</span>
+            </span>
+            <button
+              className="history-btn"
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={historyOpen}
+              aria-label={historyLabel}
+              onClick={() => setHistoryOpen(true)}
+            >
+              <ClockIcon />
+              <span className="history-btn__label">History</span>{" "}
+              <span className="history-btn__count" key={history.length}>
+                {historyBadge}
+              </span>
+            </button>
+            <button
+              className="logout-btn"
+              type="button"
+              onClick={handleLogout}
+              disabled={signingOut}
+              aria-label={`Sign out @${user.username}`}
+              title="Sign out"
+            >
+              <LogoutIcon />
+            </button>
+          </div>
+        </header>
+
+        <div className="workspace">
+          <aside className="team-sidebar" aria-label="Task lists">
+            <div className="team-sidebar__group">
+              <p className="team-sidebar__label">Personal</p>
+              <button
+                className={`team-link${activeSpaceId === null ? " is-active" : ""}`}
+                type="button"
+                aria-pressed={activeSpaceId === null}
+                onClick={() => selectSpace(null)}
+              >
+                <LockIcon />
+                <span className="team-link__text">My tasks</span>
+              </button>
+            </div>
+
+            <div className="team-sidebar__group">
+              <div className="team-sidebar__head">
+                <p className="team-sidebar__label">Team work</p>
+                <button
+                  className="team-sidebar__new"
+                  type="button"
+                  onClick={() => setSpaceDialog("create")}
+                  aria-label="New shared list"
+                  title="New shared list"
+                >
+                  <PlusIcon />
+                </button>
+              </div>
+
+              {spaces.length === 0 ? (
+                <p className="team-sidebar__empty">
+                  Create a list to work with other people.
+                </p>
+              ) : (
+                <ul className="team-list">
+                  {spaces.map((space) => (
+                    <li key={space.id}>
+                      <button
+                        className={`team-link${activeSpaceId === space.id ? " is-active" : ""}`}
+                        type="button"
+                        aria-pressed={activeSpaceId === space.id}
+                        onClick={() => selectSpace(space.id)}
+                      >
+                        <span className="team-link__avatar" aria-hidden="true">
+                          {space.name.charAt(0).toUpperCase()}
+                        </span>
+                        <span className="team-link__text">{space.name}</span>
+                        {space.requests.length > 0 && (
+                          <span
+                            className="team-link__badge"
+                            title={`${space.requests.length} pending ${
+                              space.requests.length === 1
+                                ? "request"
+                                : "requests"
+                            }`}
+                          >
+                            {space.requests.length}
+                          </span>
+                        )}
+                        <span className="team-link__count">
+                          {space.members.length}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {activeSpace && (
+              <div className="team-sidebar__active">
+                <div className="team-sidebar__active-head">
+                  <span className="team-sidebar__active-name">
+                    {activeSpace.name}
+                  </span>
+                  <span className="team-sidebar__role">
+                    {isSpaceOwner ? "Owner" : "Member"}
+                  </span>
+                </div>
+                <p className="team-sidebar__meta">
+                  {activeSpace.members.length}{" "}
+                  {activeSpace.members.length === 1 ? "person" : "people"}
+                  {pendingRequestCount > 0
+                    ? ` · ${pendingRequestCount} pending`
+                    : ""}
+                </p>
+                <button
+                  className="team-sidebar__manage"
+                  type="button"
+                  aria-haspopup="dialog"
+                  onClick={() => setSpaceDialog("manage")}
+                >
+                  <UsersIcon />
+                  Manage team
+                </button>
+              </div>
+            )}
+          </aside>
+
+          <div className="workspace__main">
+            {spaceNotice && (
+              <p className="space-notice" role="status">
+                {spaceNotice}
+              </p>
+            )}
+
+            {storageError && (
+              <p className="storage-note" role="alert">
+                Can&apos;t reach the local data server, so changes may not be
+                saved. Make sure <code>npm run dev</code> is running.
+              </p>
+            )}
+
+        <section className="hero" aria-labelledby="pageTitle">
+          <div className="hero__copy">
+            <p className="eyebrow">
+              {activeSpace ? "Shared list" : "A calmer way to get things done"}
+            </p>
+            <h1 id="pageTitle">What's on your mind?</h1>
+            <p className="hero__subtitle">
+              Capture it now. Finish it when you're ready.
+            </p>
+          </div>
+
+          <div
+            className="progress"
+            role="img"
+            aria-label={
+              tasks.length === 0
+                ? "No tasks yet, 0% complete"
+                : `${percent}% of tasks complete, ${completedCount} of ${tasks.length} done`
+            }
+            style={{ "--progress": percent } as CSSProperties}
+          >
+            <div className="progress__ring">
+              <span className="progress__value">{percent}%</span>
+            </div>
+            <span className="progress__label">done</span>
+          </div>
+        </section>
+
+        <section className="composer" aria-label="Add a task">
+          <form
+            className={`composer__form${inputError ? " is-invalid" : ""}`}
+            onSubmit={handleSubmit}
+            noValidate
+          >
+            <div className="composer__row">
+              <span className="composer__icon" aria-hidden="true">
+                <PlusIcon />
+              </span>
+              <label className="sr-only" htmlFor="taskInput">
+                Add a new task
+              </label>
+              <input
+                ref={inputRef}
+                className="composer__input"
+                id="taskInput"
+                name="task"
+                type="text"
+                placeholder={
+                  activeSpace
+                    ? `Add a task to ${activeSpace.name}…`
+                    : "Add a task…"
+                }
+                autoComplete="off"
+                maxLength={120}
+                enterKeyHint="done"
+                value={inputValue}
+                onChange={handleInputChange}
+                aria-invalid={inputError}
+                aria-describedby={inputError ? "formError" : undefined}
+              />
+              <button
+                className="details-toggle"
+                type="button"
+                aria-expanded={detailsOpen}
+                aria-controls="composerDetails"
+                onClick={() => setDetailsOpen((open) => !open)}
+              >
+                <ChevronDownIcon />
+                Details
+              </button>
+              <button className="btn-add" type="submit">
+                Add task
+              </button>
+            </div>
+
+            {detailsOpen && (
+              <div
+                className={`composer__details${
+                  activeSpace && isSpaceOwner ? " has-assignee" : ""
+                }`}
+                id="composerDetails"
+              >
+                <label className="field">
+                  <span className="field__label">Description</span>
+                  <textarea
+                    className="field__input field__textarea"
+                    rows={2}
+                    value={descriptionValue}
+                    onChange={(event) => setDescriptionValue(event.target.value)}
+                    maxLength={600}
+                    placeholder="Add notes, links, or details…"
+                  />
+                </label>
+
+                <label className="field field--deadline">
+                  <span className="field__label">Deadline</span>
+                  <input
+                    className="field__input"
+                    type="datetime-local"
+                    step={60}
+                    value={deadlineValue}
+                    onChange={(event) => setDeadlineValue(event.target.value)}
+                  />
+                </label>
+
+                {activeSpace && isSpaceOwner && (
+                  <label className="field field--assignee">
+                    <span className="field__label">Assign to</span>
+                    <select
+                      className="field__input"
+                      value={assigneeValue}
+                      onChange={(event) => setAssigneeValue(event.target.value)}
+                    >
+                      <option value="">Unassigned</option>
+                      {activeSpace.members.map((member) => (
+                        <option key={member.id} value={member.id}>
+                          @{member.username}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
+          </form>
+          {inputError && (
+            <p className="form-error" id="formError" role="alert">
+              Please write a task first.
+            </p>
+          )}
+        </section>
+
+        <section className="tasks" aria-labelledby="tasksHeading">
+          <div className="tasks__toolbar">
+            <div className="filters" role="group" aria-label="Filter tasks">
+              {filterOptions.map((option) => {
+                const count =
+                  option.key === "all"
+                    ? tasks.length
+                    : option.key === "overdue"
+                      ? overdueCount
+                      : option.key === "active"
+                        ? activeCount
+                        : completedCount;
+
+                return (
+                  <button
+                    key={option.key}
+                    className={`filter${filter === option.key ? " is-active" : ""}`}
+                    type="button"
+                    data-filter={option.key}
+                    aria-pressed={filter === option.key}
+                    onClick={() => setFilter(option.key)}
+                  >
+                    {option.label} <span className="filter__count">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {completedCount > 0 && (
+              <button
+                className="clear-btn"
+                type="button"
+                onClick={handleClearCompleted}
+              >
+                Clear completed
+              </button>
+            )}
+          </div>
+
+          <h2 className="sr-only" id="tasksHeading">
+            Your tasks
+          </h2>
+          <ul className="task-list" ref={taskListRef}>
+            {visibleTasks.map((task) => (
+              <TaskItem
+                key={task.id}
+                task={task}
+                showAuthors={showAuthors}
+                members={activeSpace?.members}
+                canAssign={showAuthors && isSpaceOwner}
+                currentUserId={user.id}
+                onAssign={handleAssign}
+                onToggle={handleToggle}
+                onProgress={handleProgress}
+                onLogProgress={handleLogProgress}
+                onUpdate={handleUpdate}
+                onDelete={handleDelete}
+              />
+            ))}
+          </ul>
+          <p className="sr-only" role="status" aria-live="polite">
+            {announcement}
+          </p>
+
+          {visibleTasks.length === 0 && (
+            <div className="empty-state">
+              <span className="empty-state__art" aria-hidden="true">
+                <svg
+                  viewBox="0 0 48 48"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path
+                    d="M15 10.5h18a3 3 0 0 1 3 3v24a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3v-24a3 3 0 0 1 3-3Z"
+                    strokeWidth="1.8"
+                  />
+                  <path d="M18.5 6.5h11v8h-11z" strokeWidth="1.8" />
+                  <path d="m17.5 25 3.2 3.2 7-7.4" strokeWidth="2.2" />
+                  <path d="M17.5 34h13" strokeWidth="1.8" opacity=".5" />
+                </svg>
+              </span>
+              <p className="empty-state__title">{emptyMessage.title}</p>
+              <p className="empty-state__text">{emptyMessage.text}</p>
+            </div>
+          )}
+        </section>
+
+            <footer className="app__footer">
+              <p className="summary">{summary}</p>
+              <p className="hint">
+                <kbd>Enter</kbd> to add a task
+              </p>
+            </footer>
+          </div>
+        </div>
+      </main>
+
+      {historyOpen && (
+        <HistoryDialog
+          history={history}
+          showAuthors={showAuthors}
+          onClose={() => setHistoryOpen(false)}
+          onClear={handleClearHistory}
+        />
+      )}
+
+      {spaceDialog === "create" && (
+        <SpaceDialog
+          mode="create"
+          space={null}
+          currentUserId={user.id}
+          onClose={() => setSpaceDialog(null)}
+          onCreated={handleSpaceCreated}
+          onUpdated={handleSpaceUpdated}
+          onRemoved={handleSpaceRemoved}
+        />
+      )}
+
+      {spaceDialog === "manage" && activeSpace && (
+        <SpaceDialog
+          mode="manage"
+          space={activeSpace}
+          currentUserId={user.id}
+          onClose={() => setSpaceDialog(null)}
+          onCreated={handleSpaceCreated}
+          onUpdated={handleSpaceUpdated}
+          onRemoved={handleSpaceRemoved}
+        />
+      )}
+    </>
+  );
+}
