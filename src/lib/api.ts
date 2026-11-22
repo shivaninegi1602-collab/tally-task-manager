@@ -2,6 +2,7 @@ import {
   parseHistory,
   parseSharedInfo,
   parseTasks,
+  type SharedDeleteScope,
   type SharedEditScope,
   type SharedTaskInfo,
   type Task,
@@ -523,9 +524,14 @@ export async function updateSharedDetails(
   return isRecord(payload) ? readSharedInfo(payload.shared) : null;
 }
 
-export async function deleteSharedTask(id: string): Promise<"all" | "mine"> {
+export async function deleteSharedTask(
+  id: string,
+  scope: SharedDeleteScope = "mine",
+): Promise<"all" | "mine"> {
   const payload = await request(`/api/shared-tasks/${encodeURIComponent(id)}`, {
     method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scope }),
   });
   if (!isRecord(payload)) return "mine";
   return payload.removed === "all" ? "all" : "mine";

@@ -88,7 +88,9 @@ Personal shared tasks are deliberately separate from shared lists. They are for 
 - **Saved people** in the sidebar manages shortcuts for usernames and emails. You can still share with an account you haven't saved.
 - Each person's checkbox, progress, and completion history are independent. The shared badge says whether the other person still has their copy to do, has finished it, or declined/removed it.
 - Editing offers **Only my list** and **Both people's lists**. The default is **Only my list**, so changing a detail never silently changes someone else's task. Choosing both applies the title, description, deadline, and priority to both copies; completion is never copied.
-- The sender can remove the whole share from **Shared tasks → You shared**. The recipient can decline or remove their own copy; that does not delete the sender's task.
+- Deleting asks what to remove first. The sender can choose **Only my list** (the default), which removes their copy and ends the share while the other person keeps their own copy as an independent task, or **Both people's lists**, which removes both copies and the share entirely. The recipient can only remove their own copy; that does not delete the sender's task.
+- The sender can also end the whole share from **Shared tasks → You shared**, with the same choice before anything is removed.
+- If the API server doesn't support personal sharing yet (for example, it wasn't restarted after upgrading), a warning appears above your tasks: **Sharing isn't available on this server yet. Restart `npm run dev`, then refresh this page.** Ordinary tasks and shared lists keep working.
 
 ## Project structure
 
@@ -99,6 +101,7 @@ src/
   styles.css                 Full design and responsive layout
   components/
     AuthScreen.tsx           Username/email sign-in and registration form
+    DeleteSharedDialog.tsx   Confirmation for removing one or both copies of a shared task
     HistoryDialog.tsx        Completion history with full task snapshots and step timelines
     Icons.tsx                Shared SVG icons
     PeopleDialog.tsx         Manage saved people for personal sharing
@@ -157,7 +160,7 @@ vite.config.ts               Vite configuration (port 4173, API proxy)
   - `POST /api/shared-tasks/:id/accept`, `POST /api/shared-tasks/:id/decline`
   - `PUT /api/shared-tasks/:id/completion` with `{ completed, completedAt }`
   - `PUT /api/shared-tasks/:id/details` with `{ details, scope: "mine" | "both" }`
-  - `DELETE /api/shared-tasks/:id`
+  - `DELETE /api/shared-tasks/:id` with `{ scope: "mine" | "all" }` (owner only; recipients always remove just their copy)
 - Personal data API: `GET /api/state` and `PUT /api/state`
 - Old browser data (`tally.tasks.v1` and `tally.history.v1`) is imported automatically once into an empty personal account, then removed from `localStorage`
 - A pre-account `data/tally.json` (`{ tasks, history }`) is kept as `legacy` and adopted by the first account that registers

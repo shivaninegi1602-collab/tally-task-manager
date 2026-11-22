@@ -8,7 +8,6 @@ import {
   acceptSharedTask,
   ApiError,
   declineSharedTask,
-  deleteSharedTask,
   type SharedTaskRequest,
 } from "../lib/api";
 import { formatHistoryDate } from "../lib/storage";
@@ -19,6 +18,7 @@ interface SharedTasksDialogProps {
   outgoing: SharedTaskRequest[];
   onClose: () => void;
   onChange: () => void;
+  onRequestDelete: (request: SharedTaskRequest) => void;
 }
 
 export default function SharedTasksDialog({
@@ -26,6 +26,7 @@ export default function SharedTasksDialog({
   outgoing,
   onClose,
   onChange,
+  onRequestDelete,
 }: SharedTasksDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -77,8 +78,8 @@ export default function SharedTasksDialog({
         await declineSharedTask(request.id);
         setNotice("Request declined.");
       } else {
-        await deleteSharedTask(request.id);
-        setNotice("Shared task removed.");
+        onRequestDelete(request);
+        return;
       }
       onChange();
     } catch (caught) {
@@ -118,7 +119,7 @@ export default function SharedTasksDialog({
               {request.status === "pending"
                 ? "Waiting to accept"
                 : request.status === "accepted"
-                  ? "Both lists have a copy"
+                  ? "Shared and active"
                   : "Declined"}
             </span>
           )}

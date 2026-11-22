@@ -9,6 +9,7 @@ import {
 } from "react";
 import HistoryDialog from "./components/HistoryDialog";
 import AuthScreen from "./components/AuthScreen";
+import DeleteSharedDialog from "./components/DeleteSharedDialog";
 import PeopleDialog from "./components/PeopleDialog";
 import SharedTasksDialog from "./components/SharedTasksDialog";
 import SpaceDialog from "./components/SpaceDialog";
@@ -44,6 +45,7 @@ import {
   readLegacyData,
   type Filter,
   type HistoryEntry,
+  type SharedDeleteScope,
   type SharedEditScope,
   type SharedTaskInfo,
   type TaskPriority,
@@ -116,11 +118,31 @@ function compareTasksByDeadline(a: Task, b: Task): number {
 
 type PendingFocus = { id?: string; index: number } | "input";
 
+interface PendingSharedDelete {
+  requestId: string;
+  taskId: string | null;
+  taskText: string;
+  otherName: string;
+  canRemoveBoth: boolean;
+  source: "task" | "shared";
+}
+
 function escapeSelector(value: string): string {
   if (window.CSS && typeof window.CSS.escape === "function") {
     return window.CSS.escape(value);
   }
   return value.replace(/["\\]/g, "\\$&");
+}
+
+function sharingErrorNotice(error: unknown): string {
+  if (error instanceof ApiError && error.status === 404) {
+    return "Sharing isn’t available on this server yet. Restart `npm run dev`, then refresh this page.";
+  }
+  if (error instanceof ApiError && error.status === 401) {
+    return "Your session expired. Please sign in again.";
+  }
+  if (error instanceof ApiError) return error.message;
+  return "Can’t reach the sharing service right now. Check that `npm run dev` is running.";
 }
 
 export default function App() {
@@ -140,6 +162,7 @@ export default function App() {
     null,
   );
   const [spaceNotice, setSpaceNotice] = useState("");
+  const [sharingNotice, setSharingNotice] = useState("");
   const [contacts, setContacts] = useState<SpaceMember[]>([]);
   const [sharedRequests, setSharedRequests] = useState<{
     incoming: SharedTaskRequest[];
@@ -147,6 +170,9 @@ export default function App() {
   }>({ incoming: [], outgoing: [] });
   const [peopleOpen, setPeopleOpen] = useState(false);
   const [sharedOpen, setSharedOpen] = useState(false);
+  const [sharedDelete, setSharedDelete] = useState<PendingSharedDelete | null>(
+    null,
+  );
   const [filter, setFilter] = useState<Filter>("all");
   const [inputValue, setInputValue] = useState("");
   const [descriptionValue, setDescriptionValue] = useState("");
@@ -338,12 +364,11 @@ export default function App() {
         if (cancelled) return;
         setContacts(people);
         setSharedRequests(requests);
+        setSharingNotice("");
       })
       .catch((error) => {
         if (cancelled) return;
-        if (error instanceof ApiError && error.status === 401) {
-          expireSession();
-        }
+        handleSharingError(error);
       });
 
     return () => {
@@ -534,10 +559,12 @@ export default function App() {
     setActiveSpaceId(null);
     setSpaceDialog(null);
     setSpaceNotice("");
+    setSharingNotice("");
     setContacts([]);
     setSharedRequests({ incoming: [], outgoing: [] });
     setPeopleOpen(false);
     setSharedOpen(false);
+    setSharedDelete(null);
     setAssigneeValue("");
     setShareValue("");
     clearAnnouncement();
@@ -618,6 +645,14 @@ export default function App() {
       });
   }
 
+  function handleSharingError(error: unknown) {
+    if (error instanceof ApiError && error.status === 401) {
+      expireSession();
+      return;
+    }
+    setSharingNotice(sharingErrorNotice(error));
+  }
+
   async function loadSharedData() {
     if (!user) return;
     try {
@@ -627,8 +662,9 @@ export default function App() {
       ]);
       setContacts(people);
       setSharedRequests(requests);
+      setSharingNotice("");
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) expireSession();
+      handleSharingError(error);
     }
   }
 
@@ -687,10 +723,12 @@ export default function App() {
     setActiveSpaceId(null);
     setSpaceDialog(null);
     setSpaceNotice("");
+    setSharingNotice("");
     setContacts([]);
     setSharedRequests({ incoming: [], outgoing: [] });
     setPeopleOpen(false);
     setSharedOpen(false);
+    setSharedDelete(null);
     setAssigneeValue("");
     setShareValue("");
     clearAnnouncement();
@@ -811,11 +849,7 @@ export default function App() {
         })
         .catch((error: unknown) => {
           clearSharedInfo(task.id);
-          setSpaceNotice(
-            error instanceof ApiError
-              ? error.message
-              : "Couldn’t share that task right now.",
-          );
+          handleSharingError(error);
         });
     } else {
       announce(`Task added: ${task.text}`);
@@ -885,13 +919,7 @@ export default function App() {
     if (task.shared?.status === "active" && task.shared.requestId) {
       void updateSharedCompletion(task.shared.requestId, completed, completedAt)
         .then((shared) => mergeSharedInfo(id, shared))
-        .catch((error: unknown) => {
-          setSpaceNotice(
-            error instanceof ApiError
-              ? error.message
-              : "The shared copy could not be updated right now.",
-          );
-        });
+        .catch((error: unknown) => handleSharingError(error));
     }
 
     pendingFocusRef.current = {
@@ -1014,13 +1042,7 @@ export default function App() {
     ) {
       void updateSharedCompletion(task.shared.requestId, completed, completedAt)
         .then((shared) => mergeSharedInfo(task.id, shared))
-        .catch((error: unknown) => {
-          setSpaceNotice(
-            error instanceof ApiError
-              ? error.message
-              : "The shared copy could not be updated right now.",
-          );
-        });
+        .catch((error: unknown) => handleSharingError(error));
     }
 
     if (completed && !task.completed) {
@@ -1116,13 +1138,7 @@ export default function App() {
     ) {
       void updateSharedDetails(task.shared.requestId, draft, scope)
         .then((shared) => mergeSharedInfo(id, shared))
-        .catch((error: unknown) => {
-          setSpaceNotice(
-            error instanceof ApiError
-              ? error.message
-              : "The other copy could not be updated right now.",
-          );
-        });
+        .catch((error: unknown) => handleSharingError(error));
     }
   }
 
@@ -1168,20 +1184,66 @@ export default function App() {
     const task = tasks.find((entry) => entry.id === id);
     if (!task) return;
 
+    if (task.shared?.requestId) {
+      const otherName =
+        task.shared.people.find((person) => person.id !== user?.id)?.username ??
+        task.shared.ownerName;
+      setSharedDelete({
+        requestId: task.shared.requestId,
+        taskId: id,
+        taskText: task.text,
+        otherName,
+        canRemoveBoth: task.shared.role === "owner",
+        source: "task",
+      });
+      return;
+    }
+
     setTasks((current) => current.filter((entry) => entry.id !== id));
     pendingFocusRef.current = { index: Math.max(index, 0) };
     announce(`Deleted: ${task.text}`);
+  }
 
-    if (task.shared?.requestId) {
-      void deleteSharedTask(task.shared.requestId)
-        .then(() => loadSharedData())
-        .catch((error: unknown) => {
-          setSpaceNotice(
-            error instanceof ApiError
-              ? error.message
-              : "The shared link could not be removed right now.",
-          );
-        });
+  function requestSharedDelete(request: SharedTaskRequest) {
+    setSharedOpen(false);
+    setSharedDelete({
+      requestId: request.id,
+      taskId: null,
+      taskText: request.task.text,
+      otherName: request.recipient.username,
+      canRemoveBoth: true,
+      source: "shared",
+    });
+  }
+
+  async function confirmSharedDelete(
+    scope: SharedDeleteScope,
+  ): Promise<boolean> {
+    const pending = sharedDelete;
+    if (!pending) return false;
+
+    try {
+      await deleteSharedTask(pending.requestId, scope);
+
+      if (pending.source === "task" && pending.taskId) {
+        const index = visibleTasks.findIndex(
+          (task) => task.id === pending.taskId,
+        );
+        setTasks((current) =>
+          current.filter((entry) => entry.id !== pending.taskId),
+        );
+        pendingFocusRef.current = { index: Math.max(index, 0) };
+        announce(`Deleted: ${pending.taskText}`);
+      } else {
+        void reloadCurrentData();
+        announce(`Removed shared task: ${pending.taskText}`);
+      }
+
+      void loadSharedData();
+      return true;
+    } catch (error) {
+      handleSharingError(error);
+      return false;
     }
   }
 
@@ -1452,6 +1514,12 @@ export default function App() {
               <p className="storage-note" role="alert">
                 Can&apos;t reach the local data server, so changes may not be
                 saved. Make sure <code>npm run dev</code> is running.
+              </p>
+            )}
+
+            {sharingNotice && (
+              <p className="storage-note" role="alert">
+                {sharingNotice}
               </p>
             )}
 
@@ -1780,6 +1848,17 @@ export default function App() {
             void loadSharedData();
             void reloadCurrentData();
           }}
+          onRequestDelete={requestSharedDelete}
+        />
+      )}
+
+      {sharedDelete && (
+        <DeleteSharedDialog
+          taskText={sharedDelete.taskText}
+          otherName={sharedDelete.otherName}
+          canRemoveBoth={sharedDelete.canRemoveBoth}
+          onClose={() => setSharedDelete(null)}
+          onConfirm={confirmSharedDelete}
         />
       )}
 

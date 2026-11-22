@@ -3634,6 +3634,109 @@ body.is-modal-open {
   background: var(--warm-soft);
 }
 
+.delete-shared-panel {
+  width: min(100%, 460px);
+}
+
+.delete-shared__body {
+  overflow-y: auto;
+}
+
+.delete-shared__options {
+  display: grid;
+  gap: 10px;
+}
+
+.delete-shared__option {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.delete-shared__option:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+
+.delete-shared__option.is-selected {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+  background: var(--accent-soft);
+}
+
+.delete-shared__option input {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.delete-shared__option-copy {
+  display: grid;
+  gap: 4px;
+}
+
+.delete-shared__option-copy strong {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.delete-shared__option-copy small {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.delete-shared__hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.delete-shared__actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 9px;
+  color: #fffaf7;
+  font-size: 12px;
+  font-weight: 700;
+  background: linear-gradient(145deg, var(--warm), color-mix(in srgb, var(--warm) 72%, #5a2418));
+  box-shadow: 0 7px 16px -10px color-mix(in srgb, var(--warm) 80%, transparent);
+  cursor: pointer;
+  transition: transform 0.18s ease, filter 0.18s ease;
+}
+
+.btn-danger:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.btn-danger:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.btn-danger svg {
+  width: 14px;
+  height: 14px;
+}
+
 @media (max-width: 560px) {
   .people-add__row,
   .composer__details.has-assignee,
@@ -3651,6 +3754,16 @@ body.is-modal-open {
   }
 
   .shared-request__actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .delete-shared-panel .history-panel__footer {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .delete-shared__actions {
     width: 100%;
     justify-content: flex-end;
   }

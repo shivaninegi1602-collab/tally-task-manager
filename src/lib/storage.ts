@@ -32,6 +32,7 @@ export type Priority = "low" | "medium" | "high" | "urgent";
 export type TaskPriority = Priority | null;
 export type SharedTaskStatus = "pending" | "active" | "declined";
 export type SharedEditScope = "mine" | "both";
+export type SharedDeleteScope = "mine" | "all";
 
 /** One person's independent copy of a personal shared task. */
 export interface SharedTaskPerson {

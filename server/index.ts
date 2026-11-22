@@ -1848,21 +1848,46 @@ async function handleApi(
     }
 
     if (action === null && request.method === "DELETE") {
+      const payload = await readJsonBody(request);
+      const scope: "mine" | "all" = payload.scope === "all" ? "all" : "mine";
+
       const result = await runExclusive(async () => {
         const taskId = String((share.task as Record<string, unknown>).id ?? "");
         let removed: "all" | "mine" = "mine";
 
         if (user.id === share.ownerId) {
-          removed = "all";
-          store.sharedTaskRequests = store.sharedTaskRequests.filter(
-            (entry) => entry.id !== share.id,
-          );
-          for (const userId of [owner.id, recipient.id]) {
-            const state = store.states[userId];
-            if (!state) continue;
-            state.tasks = state.tasks.filter(
-              (task) => !isRecord(task) || task.id !== taskId,
+          if (scope === "all") {
+            removed = "all";
+            store.sharedTaskRequests = store.sharedTaskRequests.filter(
+              (entry) => entry.id !== share.id,
             );
+            for (const userId of [owner.id, recipient.id]) {
+              const state = store.states[userId];
+              if (!state) continue;
+              state.tasks = state.tasks.filter(
+                (task) => !isRecord(task) || task.id !== taskId,
+              );
+            }
+          } else {
+            const state = store.states[owner.id];
+            if (state) {
+              state.tasks = state.tasks.filter(
+                (task) => !isRecord(task) || task.id !== taskId,
+              );
+            }
+            const recipientTask = findStateTask(store.states[recipient.id], taskId);
+            if (recipientTask && isRecord(recipientTask.shared)) {
+              const shared = recipientTask.shared;
+              const people = Array.isArray(shared.people) ? shared.people : [];
+              shared.people = people.map((person) =>
+                isRecord(person) && person.id === owner.id
+                  ? sharedPerson(owner, true, false, null, true)
+                  : person,
+              );
+              shared.status = "declined";
+              recipientTask.shared = shared;
+            }
+            share.status = "declined";
           }
         } else {
           const state = store.states[user.id];
@@ -1883,6 +1908,7 @@ async function handleApi(
             shared.status = "declined";
             ownerTask.shared = shared;
           }
+          share.status = "declined";
         }
 
         await persistStore();
