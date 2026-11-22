@@ -29,6 +29,7 @@ export interface TaskActivity {
 }
 
 export type Priority = "low" | "medium" | "high" | "urgent";
+export type TaskPriority = Priority | null;
 
 export interface Task {
   id: string;
@@ -36,7 +37,7 @@ export interface Task {
   description: string;
   /** Local date and time in `YYYY-MM-DDTHH:mm` form. */
   deadline: string | null;
-  priority: Priority;
+  priority: TaskPriority;
   progress: number;
   progressNotes: ProgressNote[];
   /** Chronological log of every change made to this task. */
@@ -56,7 +57,7 @@ export interface TaskDraft {
   text: string;
   description: string;
   deadline: string | null;
-  priority: Priority;
+  priority: TaskPriority;
 }
 
 export interface HistoryEntry {
@@ -68,7 +69,7 @@ export interface HistoryEntry {
   /** Deadline snapshot taken when the task was completed. */
   deadline: string | null;
   /** Priority snapshot taken when the task was completed. */
-  priority: Priority;
+  priority: TaskPriority;
   progress: number;
   activity: TaskActivity[];
   completedAt: number;
@@ -92,7 +93,9 @@ export const MAX_HISTORY = 1000;
 export const MAX_PROGRESS_NOTES = 200;
 export const MAX_ACTIVITY = 300;
 
-export const DEFAULT_PRIORITY: Priority = "medium";
+/** Tasks start without a priority; it can be added or changed later. */
+export const DEFAULT_PRIORITY: TaskPriority = null;
+export const NO_PRIORITY_LABEL = "No priority";
 export const PRIORITIES: readonly Priority[] = [
   "low",
   "medium",
@@ -140,11 +143,11 @@ function finiteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/** Existing tasks without a priority are treated as medium priority. */
-export function parsePriority(value: unknown): Priority {
-  if (typeof value !== "string") return DEFAULT_PRIORITY;
+/** Missing or unrecognized values mean the task has no priority set. */
+export function parsePriority(value: unknown): TaskPriority {
+  if (typeof value !== "string") return null;
   const normalized = value.trim().toLowerCase();
-  return PRIORITY_SET.has(normalized) ? (normalized as Priority) : DEFAULT_PRIORITY;
+  return PRIORITY_SET.has(normalized) ? (normalized as Priority) : null;
 }
 
 export function createId(): string {

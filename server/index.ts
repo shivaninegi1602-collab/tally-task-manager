@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 
 type ThemePreference = "light" | "dark" | "system";
 type Priority = "low" | "medium" | "high" | "urgent";
+type TaskPriority = Priority | null;
 
 interface StoredUser {
   id: string;
@@ -153,7 +154,7 @@ const PASSWORD_MAX_LENGTH = 200;
 const USERNAME_MIN_LENGTH = 3;
 const USERNAME_MAX_LENGTH = 24;
 const SPACE_NAME_MAX_LENGTH = 60;
-const DEFAULT_PRIORITY: Priority = "medium";
+const DEFAULT_PRIORITY: TaskPriority = null;
 const PRIORITIES: ReadonlySet<string> = new Set<Priority>([
   "low",
   "medium",
@@ -214,7 +215,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function normalizePriority(value: unknown): Priority {
+function normalizePriority(value: unknown): TaskPriority {
   if (typeof value !== "string") return DEFAULT_PRIORITY;
   const normalized = value.trim().toLowerCase();
   return PRIORITIES.has(normalized) ? (normalized as Priority) : DEFAULT_PRIORITY;

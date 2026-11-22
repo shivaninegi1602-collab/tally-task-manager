@@ -7,12 +7,14 @@ import {
 import {
   describeDeadline,
   formatHistoryDate,
+  NO_PRIORITY_LABEL,
   normalizeDeadline,
+  parsePriority,
   PRIORITIES,
   PRIORITY_LABELS,
-  type Priority,
   type Task,
   type TaskDraft,
+  type TaskPriority,
 } from "../lib/storage";
 import type { SpaceMember } from "../lib/api";
 import {
@@ -40,7 +42,7 @@ interface DraftState {
   text: string;
   description: string;
   deadline: string;
-  priority: Priority;
+  priority: TaskPriority;
 }
 
 export default function TaskItem({
@@ -204,12 +206,14 @@ export default function TaskItem({
         )}
 
         <div className="task__meta">
-          <span
-            className={`task__priority is-${task.priority}`}
-            title={`Priority: ${PRIORITY_LABELS[task.priority]}`}
-          >
-            {PRIORITY_LABELS[task.priority]}
-          </span>
+          {task.priority && (
+            <span
+              className={`task__priority is-${task.priority}`}
+              title={`Priority: ${PRIORITY_LABELS[task.priority]}`}
+            >
+              {PRIORITY_LABELS[task.priority]}
+            </span>
+          )}
           {showAuthors && task.createdByName && (
             <span className="task__author">
               Added by @{task.createdByName}
@@ -607,14 +611,15 @@ export default function TaskItem({
                 <span className="field__label">Priority</span>
                 <select
                   className="field__input"
-                  value={draft.priority}
+                  value={draft.priority ?? ""}
                   onChange={(event) =>
                     setDraft((current) => ({
                       ...current,
-                      priority: event.target.value as Priority,
+                      priority: parsePriority(event.target.value),
                     }))
                   }
                 >
+                  <option value="">{NO_PRIORITY_LABEL}</option>
                   {PRIORITIES.map((priority) => (
                     <option key={priority} value={priority}>
                       {PRIORITY_LABELS[priority]}

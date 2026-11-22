@@ -31,6 +31,7 @@ import {
   DEFAULT_PRIORITY,
   describeDeadline,
   formatToday,
+  NO_PRIORITY_LABEL,
   normalizeDeadline,
   parseDeadlineDate,
   parsePriority,
@@ -39,7 +40,7 @@ import {
   readLegacyData,
   type Filter,
   type HistoryEntry,
-  type Priority,
+  type TaskPriority,
   type ProgressNote,
   type Task,
   type TaskActivity,
@@ -129,7 +130,7 @@ export default function App() {
   const [inputValue, setInputValue] = useState("");
   const [descriptionValue, setDescriptionValue] = useState("");
   const [deadlineValue, setDeadlineValue] = useState("");
-  const [priorityValue, setPriorityValue] = useState<Priority>(DEFAULT_PRIORITY);
+  const [priorityValue, setPriorityValue] = useState<TaskPriority>(DEFAULT_PRIORITY);
   const [assigneeValue, setAssigneeValue] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [inputError, setInputError] = useState(false);
@@ -1304,11 +1305,12 @@ export default function App() {
                   <span className="field__label">Priority</span>
                   <select
                     className="field__input"
-                    value={priorityValue}
+                    value={priorityValue ?? ""}
                     onChange={(event) =>
                       setPriorityValue(parsePriority(event.target.value))
                     }
                   >
+                    <option value="">{NO_PRIORITY_LABEL}</option>
                     {PRIORITIES.map((priority) => (
                       <option key={priority} value={priority}>
                         {PRIORITY_LABELS[priority]}

@@ -8,6 +8,7 @@ import {
   describeDeadline,
   formatHistoryDate,
   formatLateness,
+  NO_PRIORITY_LABEL,
   PRIORITY_LABELS,
   type HistoryEntry,
 } from "../lib/storage";
@@ -141,12 +142,14 @@ export default function HistoryDialog({
                   <div className="history-item__body">
                     <p className="history-item__text">{entry.text}</p>
                     <div className="history-item__meta">
-                      <span
-                        className={`task__priority is-${entry.priority}`}
-                        title={`Priority: ${PRIORITY_LABELS[entry.priority]}`}
-                      >
-                        {PRIORITY_LABELS[entry.priority]}
-                      </span>
+                      {entry.priority && (
+                        <span
+                          className={`task__priority is-${entry.priority}`}
+                          title={`Priority: ${PRIORITY_LABELS[entry.priority]}`}
+                        >
+                          {PRIORITY_LABELS[entry.priority]}
+                        </span>
+                      )}
                       {showAuthors && entry.username && (
                         <span className="history-item__author">
                           @{entry.username}
@@ -209,7 +212,11 @@ export default function HistoryDialog({
                           </div>
                           <div>
                             <dt>Priority</dt>
-                            <dd>{PRIORITY_LABELS[entry.priority]}</dd>
+                            <dd>
+                              {entry.priority
+                                ? PRIORITY_LABELS[entry.priority]
+                                : NO_PRIORITY_LABEL}
+                            </dd>
                           </div>
                           <div>
                             <dt>Added by</dt>
