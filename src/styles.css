@@ -3310,6 +3310,352 @@ body.is-modal-open {
   }
 }
 
+/* ---------- Personal shared tasks and saved people ---------- */
+
+.shared-btn.has-pending {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.team-link--people {
+  margin-top: 4px;
+}
+
+.field--share .field__check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.field--share .field__check input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.task__shared {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  background: var(--accent-soft);
+}
+
+.task__shared svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.task__shared.is-done {
+  border-color: color-mix(in srgb, var(--sage) 55%, var(--line));
+  color: var(--sage-ink, var(--sage));
+  background: color-mix(in srgb, var(--sage) 16%, transparent);
+}
+
+.task__shared.is-declined {
+  border-color: var(--line);
+  color: var(--muted);
+  background: var(--surface-muted);
+}
+
+.task-editor__scope {
+  margin-top: 2px;
+  padding: 11px 13px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 34%, var(--line));
+  border-radius: 12px;
+  background: var(--accent-soft);
+}
+
+.task-editor__scope .field__hint {
+  margin-top: 6px;
+}
+
+.people-panel,
+.shared-panel {
+  width: min(100%, 520px);
+}
+
+.people-panel__body,
+.shared-panel__body {
+  display: grid;
+  gap: 20px;
+  overflow-y: auto;
+}
+
+.people-empty,
+.shared-empty {
+  margin: 0;
+  padding: 15px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 14px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+  background: var(--surface-muted);
+}
+
+.people-list,
+.shared-request-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.person,
+.shared-request {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.person__avatar,
+.shared-request__avatar {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  place-items: center;
+  border-radius: 11px;
+  color: var(--accent);
+  font-family: var(--serif);
+  font-size: 15px;
+  font-weight: 700;
+  background: var(--accent-soft);
+}
+
+.person__identity,
+.shared-request__body {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.person__name,
+.shared-request__task {
+  margin: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.person__email,
+.shared-request__meta {
+  margin: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.person__remove,
+.shared-request__icon-btn {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--muted);
+  background: var(--surface-muted);
+  cursor: pointer;
+  transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+
+.person__remove:hover,
+.shared-request__icon-btn:hover {
+  border-color: color-mix(in srgb, var(--warm) 45%, var(--line));
+  color: var(--warm);
+  background: var(--warm-soft);
+}
+
+.person__remove svg,
+.shared-request__icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.people-add,
+.people-add__row {
+  display: grid;
+  gap: 10px;
+}
+
+.people-add__row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+.people-add .btn-save {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 43px;
+}
+
+.people-add .btn-save svg {
+  width: 15px;
+  height: 15px;
+}
+
+.people-notice,
+.shared-notice,
+.people-error,
+.shared-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 13px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.people-notice,
+.shared-notice {
+  color: var(--sage-ink, var(--sage));
+  background: color-mix(in srgb, var(--sage) 14%, transparent);
+}
+
+.people-error,
+.shared-error {
+  color: var(--warm);
+  background: var(--warm-soft);
+}
+
+.shared-notice svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.shared-section {
+  display: grid;
+  gap: 10px;
+}
+
+.shared-section__head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.shared-section__head h3 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.shared-section__count {
+  display: grid;
+  min-width: 20px;
+  height: 20px;
+  place-items: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 800;
+  background: var(--accent-soft);
+}
+
+.shared-request__actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.shared-request__accept {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-radius: 9px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--accent-soft);
+  cursor: pointer;
+}
+
+.shared-request__accept svg {
+  width: 13px;
+  height: 13px;
+}
+
+.shared-request__status {
+  justify-self: start;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--surface-muted);
+}
+
+.shared-request__status.is-accepted {
+  color: var(--sage-ink, var(--sage));
+  background: color-mix(in srgb, var(--sage) 14%, transparent);
+}
+
+.shared-request__status.is-declined {
+  color: var(--warm);
+  background: var(--warm-soft);
+}
+
+@media (max-width: 560px) {
+  .people-add__row,
+  .composer__details.has-assignee,
+  .composer__details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .people-add .btn-save {
+    width: 100%;
+  }
+
+  .shared-request {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .shared-request__actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

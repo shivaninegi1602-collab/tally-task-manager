@@ -56,6 +56,23 @@ interface SpaceRecord {
   createdAt: number;
 }
 
+interface ContactRecord {
+  ownerId: string;
+  contactId: string;
+  addedAt: number;
+}
+
+type SharedTaskRequestStatus = "pending" | "accepted" | "declined";
+
+interface SharedTaskRequestRecord {
+  id: string;
+  ownerId: string;
+  recipientId: string;
+  status: SharedTaskRequestStatus;
+  task: unknown;
+  createdAt: number;
+}
+
 interface Store {
   version: number;
   users: StoredUser[];
@@ -63,6 +80,8 @@ interface Store {
   states: Record<string, TallyState>;
   spaces: SpaceRecord[];
   spaceStates: Record<string, TallyState>;
+  contacts: ContactRecord[];
+  sharedTaskRequests: SharedTaskRequestRecord[];
   legacy: TallyState | null;
 }
 
@@ -92,6 +111,20 @@ interface SpaceRoute {
   spaceId: string | null;
   section: string | null;
   memberId: string | null;
+  action: string | null;
+}
+
+interface PublicSharedTaskRequest {
+  id: string;
+  owner: PublicMember;
+  recipient: PublicMember;
+  status: SharedTaskRequestStatus;
+  task: unknown;
+  createdAt: number;
+}
+
+interface SharedTaskRoute {
+  id: string | null;
   action: string | null;
 }
 
@@ -145,6 +178,8 @@ const MAX_SESSIONS = 2000;
 const MAX_SPACES = 200;
 const MAX_SPACE_MEMBERS = 50;
 const MAX_SPACE_REQUESTS = 30;
+const MAX_CONTACTS = 100;
+const MAX_SHARED_TASK_REQUESTS = 100;
 const SESSION_COOKIE = "tally_session";
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -201,12 +236,14 @@ function emptyState(): TallyState {
 
 function emptyStore(): Store {
   return {
-    version: 3,
+    version: 4,
     users: [],
     sessions: [],
     states: {},
     spaces: [],
     spaceStates: {},
+    contacts: [],
+    sharedTaskRequests: [],
     legacy: null,
   };
 }
@@ -316,7 +353,7 @@ function normalizeStore(raw: unknown): Store {
   if (!isRecord(raw)) return emptyStore();
 
   // Pre-auth files only had { tasks, history }. Keep that data as unclaimed.
-  if (raw.version !== 2 && raw.version !== 3) {
+  if (raw.version !== 2 && raw.version !== 3 && raw.version !== 4) {
     const legacy = sanitizeState(raw);
     const hasData = legacy.tasks.length > 0 || legacy.history.length > 0;
     return { ...emptyStore(), legacy: hasData ? legacy : null };
@@ -455,6 +492,63 @@ function normalizeStore(raw: unknown): Store {
     }
   }
 
+  const contacts: ContactRecord[] = [];
+  if (Array.isArray(raw.contacts)) {
+    const seen = new Set<string>();
+    for (const value of raw.contacts) {
+      if (
+        !isRecord(value) ||
+        typeof value.ownerId !== "string" ||
+        typeof value.contactId !== "string" ||
+        !userIds.has(value.ownerId) ||
+        !userIds.has(value.contactId) ||
+        value.ownerId === value.contactId
+      ) {
+        continue;
+      }
+      const key = `${value.ownerId}:${value.contactId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      contacts.push({
+        ownerId: value.ownerId,
+        contactId: value.contactId,
+        addedAt:
+          typeof value.addedAt === "number" ? value.addedAt : Date.now(),
+      });
+    }
+  }
+
+  const sharedTaskRequests: SharedTaskRequestRecord[] = [];
+  if (Array.isArray(raw.sharedTaskRequests)) {
+    for (const value of raw.sharedTaskRequests.slice(0, MAX_SHARED_TASK_REQUESTS)) {
+      if (
+        !isRecord(value) ||
+        typeof value.id !== "string" ||
+        typeof value.ownerId !== "string" ||
+        typeof value.recipientId !== "string" ||
+        !userIds.has(value.ownerId) ||
+        !userIds.has(value.recipientId) ||
+        value.ownerId === value.recipientId ||
+        !isRecord(value.task)
+      ) {
+        continue;
+      }
+      const status: SharedTaskRequestStatus =
+        value.status === "accepted" || value.status === "declined"
+          ? value.status
+          : "pending";
+      sharedTaskRequests.push({
+        id: value.id,
+        ownerId: value.ownerId,
+        recipientId: value.recipientId,
+        status,
+        task: value.task,
+        createdAt:
+          typeof value.createdAt === "number" ? value.createdAt : Date.now(),
+      });
+    }
+  }
+
   const legacyState = raw.legacy ? sanitizeState(raw.legacy) : null;
   const legacy =
     legacyState && (legacyState.tasks.length > 0 || legacyState.history.length > 0)
@@ -462,12 +556,14 @@ function normalizeStore(raw: unknown): Store {
       : null;
 
   return {
-    version: 3,
+    version: 4,
     users,
     sessions,
     states,
     spaces,
     spaceStates,
+    contacts,
+    sharedTaskRequests,
     legacy,
   };
 }
@@ -501,7 +597,7 @@ async function loadStore(): Promise<{ store: Store; migrated: boolean }> {
 
   return {
     store,
-    migrated: !isRecord(parsed) || parsed.version !== 3 || missingTheme,
+    migrated: !isRecord(parsed) || parsed.version !== 4 || missingTheme,
   };
 }
 
@@ -713,6 +809,112 @@ function publicSpace(space: SpaceRecord): PublicSpace {
   };
 }
 
+function publicSharedTaskRequest(
+  request: SharedTaskRequestRecord,
+): PublicSharedTaskRequest | null {
+  const owner = store.users.find((user) => user.id === request.ownerId);
+  const recipient = store.users.find((user) => user.id === request.recipientId);
+  if (!owner || !recipient) return null;
+
+  return {
+    id: request.id,
+    owner: publicMember(owner),
+    recipient: publicMember(recipient),
+    status: request.status,
+    task: request.task,
+    createdAt: request.createdAt,
+  };
+}
+
+/** Reuses the normal task sanitizer, then requires an id for cross-user sync. */
+function normalizeSharedTask(value: unknown): Record<string, unknown> | null {
+  const task = sanitizeState({ tasks: [value], history: [] }).tasks[0];
+  if (!isRecord(task) || typeof task.id !== "string" || !task.id) return null;
+  return task;
+}
+
+function findStateTask(
+  state: TallyState | undefined,
+  taskId: string,
+): Record<string, unknown> | null {
+  const found = (state?.tasks ?? []).find(
+    (task) => isRecord(task) && task.id === taskId,
+  );
+  return isRecord(found) ? found : null;
+}
+
+function sharedPerson(
+  user: StoredUser,
+  accepted: boolean,
+  completed = false,
+  completedAt: number | null = null,
+  declined = false,
+): Record<string, unknown> {
+  return {
+    id: user.id,
+    username: user.username,
+    email: user.email,
+    accepted,
+    declined,
+    completed,
+    completedAt,
+  };
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function hasContact(ownerId: string, contactId: string): boolean {
+  return store.contacts.some(
+    (entry) => entry.ownerId === ownerId && entry.contactId === contactId,
+  );
+}
+
+function addContactRecord(ownerId: string, contactId: string): void {
+  if (ownerId === contactId || hasContact(ownerId, contactId)) return;
+  const owned = store.contacts.filter(
+    (entry) => entry.ownerId === ownerId,
+  ).length;
+  if (owned >= MAX_CONTACTS) return;
+  store.contacts.push({ ownerId, contactId, addedAt: Date.now() });
+}
+
+function normalizeSharedDetails(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value) || typeof value.text !== "string") return null;
+  const text = value.text.trim().replace(/\s+/g, " ").slice(0, 120);
+  if (!text) return null;
+
+  return {
+    text,
+    description:
+      typeof value.description === "string"
+        ? value.description.trim().slice(0, 600)
+        : "",
+    deadline: typeof value.deadline === "string" ? value.deadline : null,
+    priority: normalizePriority(value.priority),
+  };
+}
+
+function appendSharedActivity(
+  task: Record<string, unknown>,
+  user: StoredUser,
+  message: string,
+): void {
+  const progress = finiteNumber(task.progress) ?? (task.completed === true ? 100 : 0);
+  const entry = {
+    id: randomUUID(),
+    type: "edited",
+    progress,
+    message,
+    createdAt: Date.now(),
+    userId: user.id,
+    username: user.username,
+  };
+  const current = Array.isArray(task.activity) ? task.activity : [];
+  task.activity = [...current, entry].slice(-300);
+}
+
 function normalizeEmail(value: unknown): string {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
@@ -880,6 +1082,34 @@ function parseSpacePath(pathname: string): SpaceRoute | null {
       memberId: match[3] ? decodeURIComponent(match[3]) : null,
       action: match[4] ?? null,
     };
+  } catch {
+    return null;
+  }
+}
+
+function parseSharedTaskPath(pathname: string): SharedTaskRoute | null {
+  const match =
+    /^\/api\/shared-tasks(?:\/([^/]+))?(?:\/(accept|decline|completion|details))?$/.exec(
+      pathname,
+    );
+  if (!match) return null;
+
+  try {
+    return {
+      id: match[1] ? decodeURIComponent(match[1]) : null,
+      action: match[2] ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseContactsPath(pathname: string): string | null {
+  const match = /^\/api\/contacts(?:\/([^/]+))?$/.exec(pathname);
+  if (!match) return null;
+  try {
+    // An empty string is the collection; null means the route does not match.
+    return match[1] ? decodeURIComponent(match[1]) : "";
   } catch {
     return null;
   }
@@ -1109,6 +1339,561 @@ async function handleApi(
     });
 
     sendJson(response, 200, { user: publicUser(user) });
+    return true;
+  }
+
+  const contactsPath = parseContactsPath(pathname);
+  if (contactsPath !== null) {
+    const user = requireUser(request, response);
+    if (!user) return true;
+
+    if (contactsPath === "") {
+      if (request.method === "GET") {
+        const contacts = store.contacts
+          .filter((entry) => entry.ownerId === user.id)
+          .map((entry) =>
+            store.users.find((person) => person.id === entry.contactId),
+          )
+          .filter((person): person is StoredUser => person !== undefined)
+          .sort((a, b) => a.username.localeCompare(b.username))
+          .map(publicMember);
+        sendJson(response, 200, { contacts });
+        return true;
+      }
+
+      if (request.method === "POST") {
+        const payload = await readJsonBody(request);
+        const target = findUserByIdentifier(
+          payload.identifier ?? payload.username ?? payload.email,
+        );
+
+        if (target && target.id === user.id) {
+          sendJson(response, 400, { error: "You are already on your list." });
+          return true;
+        }
+        if (!target) {
+          const value = normalizeIdentifier(
+            payload.identifier ?? payload.username ?? payload.email,
+          );
+          sendJson(response, 404, {
+            error: value
+              ? `No account matches “${value}”. Ask them to create a Tally account first.`
+              : "Enter a username or email address.",
+          });
+          return true;
+        }
+        if (hasContact(user.id, target.id)) {
+          sendJson(response, 409, {
+            error: `@${target.username} is already saved in your people.`,
+          });
+          return true;
+        }
+        if (
+          store.contacts.filter((entry) => entry.ownerId === user.id).length >=
+          MAX_CONTACTS
+        ) {
+          sendJson(response, 400, {
+            error: `You can save up to ${MAX_CONTACTS} people.`,
+          });
+          return true;
+        }
+
+        await runExclusive(async () => {
+          addContactRecord(user.id, target.id);
+          await persistStore();
+        });
+
+        sendJson(response, 200, { contact: publicMember(target) });
+        return true;
+      }
+
+      methodNotAllowed(response, "GET, POST");
+      return true;
+    }
+
+    if (request.method !== "DELETE") {
+      methodNotAllowed(response, "DELETE");
+      return true;
+    }
+
+    const removed = await runExclusive(async () => {
+      const before = store.contacts.length;
+      store.contacts = store.contacts.filter(
+        (entry) =>
+          !(entry.ownerId === user.id && entry.contactId === contactsPath),
+      );
+      if (store.contacts.length !== before) await persistStore();
+      return store.contacts.length !== before;
+    });
+
+    sendJson(response, 200, { ok: true, removed });
+    return true;
+  }
+
+  const sharedTaskRoute = parseSharedTaskPath(pathname);
+  if (sharedTaskRoute) {
+    const user = requireUser(request, response);
+    if (!user) return true;
+
+    if (sharedTaskRoute.id === null) {
+      if (request.method === "GET") {
+        const toPublic = (entry: SharedTaskRequestRecord) =>
+          publicSharedTaskRequest(entry);
+        const incoming = store.sharedTaskRequests
+          .filter(
+            (entry) =>
+              entry.recipientId === user.id && entry.status === "pending",
+          )
+          .sort((a, b) => b.createdAt - a.createdAt)
+          .map(toPublic)
+          .filter(
+            (entry): entry is PublicSharedTaskRequest => entry !== null,
+          );
+        const outgoing = store.sharedTaskRequests
+          .filter((entry) => entry.ownerId === user.id)
+          .sort((a, b) => b.createdAt - a.createdAt)
+          .map(toPublic)
+          .filter(
+            (entry): entry is PublicSharedTaskRequest => entry !== null,
+          );
+
+        sendJson(response, 200, { incoming, outgoing });
+        return true;
+      }
+
+      if (request.method === "POST") {
+        const payload = await readJsonBody(request);
+        const target = findUserByIdentifier(
+          payload.identifier ?? payload.username ?? payload.email,
+        );
+        const task = normalizeSharedTask(payload.task);
+
+        if (target && target.id === user.id) {
+          sendJson(response, 400, {
+            error: "Add the task to your own list without sharing it with yourself.",
+          });
+          return true;
+        }
+        if (!target) {
+          const value = normalizeIdentifier(
+            payload.identifier ?? payload.username ?? payload.email,
+          );
+          sendJson(response, 404, {
+            error: value
+              ? `No account matches “${value}”. Ask them to create a Tally account first.`
+              : "Choose someone to share this task with.",
+          });
+          return true;
+        }
+        if (!task) {
+          sendJson(response, 400, {
+            error: "That task could not be shared.",
+          });
+          return true;
+        }
+
+        const ownedRequests = store.sharedTaskRequests.filter(
+          (entry) => entry.ownerId === user.id,
+        ).length;
+        const duplicate = store.sharedTaskRequests.some(
+          (entry) =>
+            entry.ownerId === user.id &&
+            entry.recipientId === target.id &&
+            entry.status === "pending" &&
+            isRecord(entry.task) &&
+            entry.task.id === task.id,
+        );
+
+        if (duplicate) {
+          sendJson(response, 409, {
+            error: `@${target.username} already has a request waiting for this task.`,
+          });
+          return true;
+        }
+        if (ownedRequests >= MAX_SHARED_TASK_REQUESTS) {
+          sendJson(response, 400, {
+            error: `You can have up to ${MAX_SHARED_TASK_REQUESTS} shared task requests.`,
+          });
+          return true;
+        }
+
+        const result = await runExclusive(async () => {
+          const share: SharedTaskRequestRecord = {
+            id: randomUUID(),
+            ownerId: user.id,
+            recipientId: target.id,
+            status: "pending",
+            task,
+            createdAt: Date.now(),
+          };
+          store.sharedTaskRequests.push(share);
+
+          const state = store.states[user.id] ?? emptyState();
+          store.states[user.id] = state;
+          const shared = {
+            requestId: share.id,
+            ownerId: user.id,
+            ownerName: user.username,
+            role: "owner",
+            status: "pending",
+            people: [sharedPerson(target, false)],
+          };
+          const existing = findStateTask(state, String(task.id));
+          if (existing) {
+            Object.assign(existing, task, { shared });
+          } else {
+            state.tasks.push({ ...task, shared });
+          }
+
+          if (payload.saveContact !== false) {
+            addContactRecord(user.id, target.id);
+          }
+
+          await persistStore();
+          return publicSharedTaskRequest(share);
+        });
+
+        sendJson(response, 200, { request: result });
+        return true;
+      }
+
+      methodNotAllowed(response, "GET, POST");
+      return true;
+    }
+
+    const share = store.sharedTaskRequests.find(
+      (entry) => entry.id === sharedTaskRoute.id,
+    );
+    if (!share) {
+      sendJson(response, 404, {
+        error: "That shared task request is no longer available.",
+      });
+      return true;
+    }
+
+    const owner = store.users.find((entry) => entry.id === share.ownerId);
+    const recipient = store.users.find((entry) => entry.id === share.recipientId);
+    if (!owner || !recipient) {
+      sendJson(response, 404, {
+        error: "One of the accounts for this task no longer exists.",
+      });
+      return true;
+    }
+
+    const isParticipant =
+      user.id === share.ownerId || user.id === share.recipientId;
+    if (!isParticipant) {
+      sendJson(response, 403, {
+        error: "This shared task belongs to someone else.",
+      });
+      return true;
+    }
+
+    const action = sharedTaskRoute.action;
+
+    if (action === "accept") {
+      if (request.method !== "POST") {
+        methodNotAllowed(response, "POST");
+        return true;
+      }
+      if (user.id !== share.recipientId) {
+        sendJson(response, 403, {
+          error: "Only the invited person can accept this task.",
+        });
+        return true;
+      }
+      if (share.status !== "pending") {
+        sendJson(response, 409, {
+          error: "This request has already been handled.",
+        });
+        return true;
+      }
+
+      const result = await runExclusive(async () => {
+        const taskId = String((share.task as Record<string, unknown>).id ?? "");
+        const ownerState = store.states[owner.id] ?? emptyState();
+        store.states[owner.id] = ownerState;
+        const ownerTask = findStateTask(ownerState, taskId);
+        const ownerCompleted = ownerTask?.completed === true;
+        const ownerCompletedAt = finiteNumber(ownerTask?.completedAt);
+
+        const ownerShared = {
+          requestId: share.id,
+          ownerId: owner.id,
+          ownerName: owner.username,
+          role: "owner",
+          status: "active",
+          people: [
+            sharedPerson(recipient, true, false, null),
+          ],
+        };
+        if (ownerTask) {
+          ownerTask.shared = ownerShared;
+        } else {
+          const fallback = normalizeSharedTask(share.task);
+          if (fallback) {
+            ownerState.tasks.push({ ...fallback, shared: ownerShared });
+          }
+        }
+
+        const recipientState = store.states[recipient.id] ?? emptyState();
+        store.states[recipient.id] = recipientState;
+        const recipientTask = normalizeSharedTask(share.task) ?? {
+          id: taskId,
+          text: "Shared task",
+        };
+        recipientTask.shared = {
+          requestId: share.id,
+          ownerId: owner.id,
+          ownerName: owner.username,
+          role: "recipient",
+          status: "active",
+          people: [
+            sharedPerson(
+              owner,
+              true,
+              ownerCompleted,
+              ownerCompleted ? ownerCompletedAt : null,
+            ),
+          ],
+        };
+        // Each person starts with their own unchecked copy.
+        recipientTask.completed = false;
+        recipientTask.completedAt = null;
+        recipientTask.progress = 0;
+
+        const existing = findStateTask(recipientState, taskId);
+        if (existing) {
+          Object.assign(existing, recipientTask);
+        } else {
+          recipientState.tasks.push(recipientTask);
+        }
+
+        share.status = "accepted";
+        addContactRecord(recipient.id, owner.id);
+        await persistStore();
+        return publicSharedTaskRequest(share);
+      });
+
+      sendJson(response, 200, { request: result });
+      return true;
+    }
+
+    if (action === "decline") {
+      if (request.method !== "POST") {
+        methodNotAllowed(response, "POST");
+        return true;
+      }
+      if (user.id !== share.recipientId) {
+        sendJson(response, 403, {
+          error: "Only the invited person can decline this task.",
+        });
+        return true;
+      }
+      if (share.status !== "pending") {
+        sendJson(response, 409, {
+          error: "This request has already been handled.",
+        });
+        return true;
+      }
+
+      await runExclusive(async () => {
+        share.status = "declined";
+        const taskId = String((share.task as Record<string, unknown>).id ?? "");
+        const ownerTask = findStateTask(store.states[owner.id], taskId);
+        if (ownerTask && isRecord(ownerTask.shared)) {
+          const shared = ownerTask.shared;
+          const people = Array.isArray(shared.people) ? shared.people : [];
+          shared.people = people.map((person) =>
+            isRecord(person) && person.id === recipient.id
+              ? sharedPerson(recipient, false, false, null, true)
+              : person,
+          );
+          shared.status = "declined";
+          ownerTask.shared = shared;
+        }
+        await persistStore();
+      });
+
+      sendJson(response, 200, { request: publicSharedTaskRequest(share) });
+      return true;
+    }
+
+    if (share.status !== "accepted") {
+      sendJson(response, 409, {
+        error: "This task is not shared and active yet.",
+      });
+      return true;
+    }
+
+    if (action === "completion") {
+      if (request.method !== "PUT" && request.method !== "POST") {
+        methodNotAllowed(response, "PUT, POST");
+        return true;
+      }
+
+      const payload = await readJsonBody(request);
+      if (typeof payload.completed !== "boolean") {
+        sendJson(response, 400, { error: "Choose complete or incomplete." });
+        return true;
+      }
+      const completed = payload.completed;
+      const completedAt = completed
+        ? (finiteNumber(payload.completedAt) ?? Date.now())
+        : null;
+
+      const result = await runExclusive(async () => {
+        const taskId = String((share.task as Record<string, unknown>).id ?? "");
+        for (const userId of [owner.id, recipient.id]) {
+          const state = store.states[userId] ?? emptyState();
+          store.states[userId] = state;
+          const task = findStateTask(state, taskId);
+          if (!task) continue;
+
+          if (userId === user.id) {
+            task.completed = completed;
+            task.completedAt = completedAt;
+            task.progress = completed ? 100 : 0;
+          }
+
+          const shared = isRecord(task.shared) ? task.shared : {};
+          if (typeof shared.requestId !== "string") {
+            shared.requestId = share.id;
+          }
+          const people = Array.isArray(shared.people) ? shared.people : [];
+          const found = people.some(
+            (person) => isRecord(person) && person.id === user.id,
+          );
+          shared.people = found
+            ? people.map((person) =>
+                isRecord(person) && person.id === user.id
+                  ? sharedPerson(
+                      user,
+                      person.accepted === true,
+                      completed,
+                      completedAt,
+                      person.declined === true,
+                    )
+                  : person,
+              )
+            : [
+                ...people,
+                sharedPerson(
+                  user,
+                  true,
+                  completed,
+                  completedAt,
+                ),
+              ];
+          shared.status = "active";
+          task.shared = shared;
+        }
+
+        await persistStore();
+        return findStateTask(store.states[user.id], taskId)?.shared ?? null;
+      });
+
+      sendJson(response, 200, { shared: result });
+      return true;
+    }
+
+    if (action === "details") {
+      if (request.method !== "PUT" && request.method !== "POST") {
+        methodNotAllowed(response, "PUT, POST");
+        return true;
+      }
+
+      const payload = await readJsonBody(request);
+      const scope =
+        payload.scope === "both" || payload.scope === "mine"
+          ? payload.scope
+          : null;
+      const details = normalizeSharedDetails(payload.details);
+
+      if (!scope || !details) {
+        sendJson(response, 400, {
+          error: "Choose whether to update one copy or both, and check the details.",
+        });
+        return true;
+      }
+
+      const result = await runExclusive(async () => {
+        const taskId = String((share.task as Record<string, unknown>).id ?? "");
+        const ownTask = findStateTask(store.states[user.id], taskId);
+
+        if (scope === "both") {
+          for (const currentUser of [owner, recipient]) {
+            const state = store.states[currentUser.id] ?? emptyState();
+            store.states[currentUser.id] = state;
+            const task = findStateTask(state, taskId);
+            if (!task) continue;
+            Object.assign(task, details);
+            appendSharedActivity(
+              task,
+              user,
+              `Updated the shared details (${details.text})`,
+            );
+          }
+          if (isRecord(share.task)) {
+            Object.assign(share.task, details);
+          }
+        }
+
+        await persistStore();
+        return findStateTask(store.states[user.id], taskId)?.shared ?? ownTask?.shared ?? null;
+      });
+
+      sendJson(response, 200, { shared: result });
+      return true;
+    }
+
+    if (action === null && request.method === "DELETE") {
+      const result = await runExclusive(async () => {
+        const taskId = String((share.task as Record<string, unknown>).id ?? "");
+        let removed: "all" | "mine" = "mine";
+
+        if (user.id === share.ownerId) {
+          removed = "all";
+          store.sharedTaskRequests = store.sharedTaskRequests.filter(
+            (entry) => entry.id !== share.id,
+          );
+          for (const userId of [owner.id, recipient.id]) {
+            const state = store.states[userId];
+            if (!state) continue;
+            state.tasks = state.tasks.filter(
+              (task) => !isRecord(task) || task.id !== taskId,
+            );
+          }
+        } else {
+          const state = store.states[user.id];
+          if (state) {
+            state.tasks = state.tasks.filter(
+              (task) => !isRecord(task) || task.id !== taskId,
+            );
+          }
+          const ownerTask = findStateTask(store.states[owner.id], taskId);
+          if (ownerTask && isRecord(ownerTask.shared)) {
+            const shared = ownerTask.shared;
+            const people = Array.isArray(shared.people) ? shared.people : [];
+            shared.people = people.map((person) =>
+              isRecord(person) && person.id === user.id
+                ? sharedPerson(user, false, false, null, true)
+                : person,
+            );
+            shared.status = "declined";
+            ownerTask.shared = shared;
+          }
+        }
+
+        await persistStore();
+        return removed;
+      });
+
+      sendJson(response, 200, { ok: true, removed: result });
+      return true;
+    }
+
+    methodNotAllowed(response, "POST, PUT, DELETE");
     return true;
   }
 

@@ -30,6 +30,29 @@ export interface TaskActivity {
 
 export type Priority = "low" | "medium" | "high" | "urgent";
 export type TaskPriority = Priority | null;
+export type SharedTaskStatus = "pending" | "active" | "declined";
+export type SharedEditScope = "mine" | "both";
+
+/** One person's independent copy of a personal shared task. */
+export interface SharedTaskPerson {
+  id: string;
+  username: string;
+  email: string | null;
+  accepted: boolean;
+  declined: boolean;
+  completed: boolean;
+  completedAt: number | null;
+}
+
+export interface SharedTaskInfo {
+  /** Server request id used for completion and detail sync endpoints. */
+  requestId: string | null;
+  ownerId: string;
+  ownerName: string;
+  role: "owner" | "recipient";
+  status: SharedTaskStatus;
+  people: SharedTaskPerson[];
+}
 
 export interface Task {
   id: string;
@@ -51,6 +74,8 @@ export interface Task {
   /** Member this task is assigned to, for tasks in a shared list. */
   assignedTo: string | null;
   assignedToName: string | null;
+  /** Present only for personal tasks shared one-to-one with another account. */
+  shared?: SharedTaskInfo | null;
 }
 
 export interface TaskDraft {
@@ -80,6 +105,7 @@ export interface HistoryEntry {
   createdByName: string | null;
   assignedTo: string | null;
   assignedToName: string | null;
+  shared?: SharedTaskInfo | null;
 }
 
 export type Filter = "all" | "active" | "completed" | "overdue";
@@ -254,6 +280,56 @@ export function appendActivity(
   return [...activity, entry].slice(-MAX_ACTIVITY);
 }
 
+function parseSharedPerson(value: unknown): SharedTaskPerson | null {
+  if (!isRecord(value) || typeof value.id !== "string" || !value.id) return null;
+
+  return {
+    id: value.id,
+    username:
+      typeof value.username === "string"
+        ? value.username.trim().slice(0, 24)
+        : "unknown",
+    email: typeof value.email === "string" && value.email ? value.email : null,
+    accepted: value.accepted === true,
+    declined: value.declined === true,
+    completed: value.completed === true,
+    completedAt: finiteNumber(value.completedAt),
+  };
+}
+
+export function parseSharedInfo(value: unknown): SharedTaskInfo | null {
+  if (
+    !isRecord(value) ||
+    typeof value.ownerId !== "string" ||
+    typeof value.ownerName !== "string" ||
+    (value.role !== "owner" && value.role !== "recipient")
+  ) {
+    return null;
+  }
+
+  const status: SharedTaskStatus =
+    value.status === "pending" || value.status === "declined"
+      ? value.status
+      : "active";
+  const people = Array.isArray(value.people)
+    ? value.people
+        .map(parseSharedPerson)
+        .filter((person): person is SharedTaskPerson => person !== null)
+    : [];
+
+  return {
+    requestId:
+      typeof value.requestId === "string" && value.requestId
+        ? value.requestId
+        : null,
+    ownerId: value.ownerId,
+    ownerName: value.ownerName.trim().slice(0, 24) || "unknown",
+    role: value.role,
+    status,
+    people,
+  };
+}
+
 export function parseTasks(value: unknown): Task[] {
   if (!Array.isArray(value)) return [];
 
@@ -388,6 +464,7 @@ export function parseTasks(value: unknown): Task[] {
       createdByName,
       assignedTo,
       assignedToName,
+      shared: parseSharedInfo(item.shared),
     });
   }
 
@@ -464,6 +541,7 @@ export function parseHistory(value: unknown): HistoryEntry[] {
       createdByName,
       assignedTo,
       assignedToName,
+      shared: parseSharedInfo(item.shared),
     });
   }
 
@@ -507,6 +585,7 @@ export function createInitialHistory(tasks: Task[]): HistoryEntry[] {
         createdByName: task.createdByName,
         assignedTo: task.assignedTo,
         assignedToName: task.assignedToName,
+        shared: task.shared ?? null,
       };
     })
     .sort((a, b) => b.completedAt - a.completedAt);

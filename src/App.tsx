@@ -9,6 +9,8 @@ import {
 } from "react";
 import HistoryDialog from "./components/HistoryDialog";
 import AuthScreen from "./components/AuthScreen";
+import PeopleDialog from "./components/PeopleDialog";
+import SharedTasksDialog from "./components/SharedTasksDialog";
 import SpaceDialog from "./components/SpaceDialog";
 import TaskItem from "./components/TaskItem";
 import ThemeSwitch from "./components/ThemeSwitch";
@@ -18,7 +20,9 @@ import {
   ClockIcon,
   LockIcon,
   LogoutIcon,
+  PersonIcon,
   PlusIcon,
+  ShareIcon,
   UsersIcon,
 } from "./components/Icons";
 import {
@@ -40,6 +44,8 @@ import {
   readLegacyData,
   type Filter,
   type HistoryEntry,
+  type SharedEditScope,
+  type SharedTaskInfo,
   type TaskPriority,
   type ProgressNote,
   type Task,
@@ -48,15 +54,23 @@ import {
 } from "./lib/storage";
 import {
   ApiError,
+  createSharedTask,
+  deleteSharedTask,
+  fetchContacts,
   fetchData,
   fetchSession,
+  fetchSharedTasks,
   fetchSpaces,
   flushData,
   logout,
   saveData,
+  updateSharedCompletion,
+  updateSharedDetails,
   updateTheme,
   type AuthUser,
+  type SharedTaskRequest,
   type Space,
+  type SpaceMember,
   type ThemePreference,
 } from "./lib/api";
 import {
@@ -126,12 +140,21 @@ export default function App() {
     null,
   );
   const [spaceNotice, setSpaceNotice] = useState("");
+  const [contacts, setContacts] = useState<SpaceMember[]>([]);
+  const [sharedRequests, setSharedRequests] = useState<{
+    incoming: SharedTaskRequest[];
+    outgoing: SharedTaskRequest[];
+  }>({ incoming: [], outgoing: [] });
+  const [peopleOpen, setPeopleOpen] = useState(false);
+  const [sharedOpen, setSharedOpen] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const [inputValue, setInputValue] = useState("");
   const [descriptionValue, setDescriptionValue] = useState("");
   const [deadlineValue, setDeadlineValue] = useState("");
   const [priorityValue, setPriorityValue] = useState<TaskPriority>(DEFAULT_PRIORITY);
   const [assigneeValue, setAssigneeValue] = useState("");
+  const [shareValue, setShareValue] = useState("");
+  const [saveContact, setSaveContact] = useState(true);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [inputError, setInputError] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -152,6 +175,7 @@ export default function App() {
   const showAuthors = activeSpace !== null;
   const isSpaceOwner = activeSpace?.ownerId === user?.id;
   const pendingRequestCount = activeSpace?.requests.length ?? 0;
+  const pendingSharedCount = sharedRequests.incoming.length;
 
   const visibleTasks = useMemo(() => {
     let filtered = tasks;
@@ -292,6 +316,34 @@ export default function App() {
           return;
         }
         setSpaceNotice("Can't load your shared lists right now.");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) {
+      setContacts([]);
+      setSharedRequests({ incoming: [], outgoing: [] });
+      return;
+    }
+
+    let cancelled = false;
+
+    Promise.all([fetchContacts(), fetchSharedTasks()])
+      .then(([people, requests]) => {
+        if (cancelled) return;
+        setContacts(people);
+        setSharedRequests(requests);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        if (error instanceof ApiError && error.status === 401) {
+          expireSession();
+        }
       });
 
     return () => {
@@ -482,7 +534,12 @@ export default function App() {
     setActiveSpaceId(null);
     setSpaceDialog(null);
     setSpaceNotice("");
+    setContacts([]);
+    setSharedRequests({ incoming: [], outgoing: [] });
+    setPeopleOpen(false);
+    setSharedOpen(false);
     setAssigneeValue("");
+    setShareValue("");
     clearAnnouncement();
     setAuthNotice("Your session expired. Please sign in again.");
   }
@@ -499,6 +556,7 @@ export default function App() {
     setSpaceNotice("");
     clearAnnouncement();
     setAssigneeValue("");
+    setShareValue("");
     setActiveSpaceId(spaceId);
   }
 
@@ -560,6 +618,47 @@ export default function App() {
       });
   }
 
+  async function loadSharedData() {
+    if (!user) return;
+    try {
+      const [people, requests] = await Promise.all([
+        fetchContacts(),
+        fetchSharedTasks(),
+      ]);
+      setContacts(people);
+      setSharedRequests(requests);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) expireSession();
+    }
+  }
+
+  async function reloadCurrentData() {
+    if (!user || !ready || dataKey !== spaceKey) return;
+    try {
+      const data = await fetchData(activeSpaceId);
+      setTasks(data.tasks);
+      setHistory(data.history);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) expireSession();
+    }
+  }
+
+  function mergeSharedInfo(id: string, shared: SharedTaskInfo | null) {
+    setTasks((current) =>
+      current.map((entry) =>
+        entry.id === id ? { ...entry, shared: shared ?? entry.shared } : entry,
+      ),
+    );
+  }
+
+  function clearSharedInfo(id: string) {
+    setTasks((current) =>
+      current.map((entry) =>
+        entry.id === id ? { ...entry, shared: null } : entry,
+      ),
+    );
+  }
+
   async function handleLogout() {
     if (signingOut) return;
     setSigningOut(true);
@@ -588,7 +687,12 @@ export default function App() {
     setActiveSpaceId(null);
     setSpaceDialog(null);
     setSpaceNotice("");
+    setContacts([]);
+    setSharedRequests({ incoming: [], outgoing: [] });
+    setPeopleOpen(false);
+    setSharedOpen(false);
     setAssigneeValue("");
+    setShareValue("");
     clearAnnouncement();
     setAuthNotice("");
     setSigningOut(false);
@@ -605,6 +709,8 @@ export default function App() {
     }
 
     const now = Date.now();
+    const shareIdentifier = activeSpace ? "" : shareValue.trim();
+    const isSharing = shareIdentifier.length > 0;
     const assignee = isSpaceOwner
       ? (activeSpace?.members.find((member) => member.id === assigneeValue) ??
         null)
@@ -649,6 +755,16 @@ export default function App() {
       createdByName: user?.username ?? null,
       assignedTo: assignee?.id ?? null,
       assignedToName: assignee?.username ?? null,
+      shared: isSharing && user
+        ? {
+            requestId: null,
+            ownerId: user.id,
+            ownerName: user.username,
+            role: "owner",
+            status: "pending",
+            people: [],
+          }
+        : null,
     };
 
     setTasks((current) => [task, ...current]);
@@ -658,9 +774,53 @@ export default function App() {
     setDeadlineValue("");
     setPriorityValue(DEFAULT_PRIORITY);
     setAssigneeValue("");
+    setShareValue("");
+    setSaveContact(true);
     setDetailsOpen(false);
     setInputError(false);
-    announce(`Task added: ${task.text}`);
+
+    if (isSharing && user) {
+      void createSharedTask({
+        identifier: shareIdentifier,
+        task,
+        saveContact,
+      })
+        .then((created) => {
+          mergeSharedInfo(task.id, {
+            requestId: created.id,
+            ownerId: user.id,
+            ownerName: user.username,
+            role: "owner",
+            status: "pending",
+            people: [
+              {
+                id: created.recipient.id,
+                username: created.recipient.username,
+                email: created.recipient.email || null,
+                accepted: false,
+                declined: false,
+                completed: false,
+                completedAt: null,
+              },
+            ],
+          });
+          void loadSharedData();
+          announce(
+            `Shared “${task.text}” with @${created.recipient.username}. Waiting for them to accept.`,
+          );
+        })
+        .catch((error: unknown) => {
+          clearSharedInfo(task.id);
+          setSpaceNotice(
+            error instanceof ApiError
+              ? error.message
+              : "Couldn’t share that task right now.",
+          );
+        });
+    } else {
+      announce(`Task added: ${task.text}`);
+    }
+
     inputRef.current?.focus();
   }
 
@@ -717,8 +877,21 @@ export default function App() {
         createdByName: task.createdByName,
         assignedTo: task.assignedTo,
         assignedToName: task.assignedToName,
+        shared: task.shared ?? null,
       };
       setHistory((current) => [entry, ...current].slice(0, MAX_HISTORY));
+    }
+
+    if (task.shared?.status === "active" && task.shared.requestId) {
+      void updateSharedCompletion(task.shared.requestId, completed, completedAt)
+        .then((shared) => mergeSharedInfo(id, shared))
+        .catch((error: unknown) => {
+          setSpaceNotice(
+            error instanceof ApiError
+              ? error.message
+              : "The shared copy could not be updated right now.",
+          );
+        });
     }
 
     pendingFocusRef.current = {
@@ -834,6 +1007,22 @@ export default function App() {
       ),
     );
 
+    if (
+      task.shared?.status === "active" &&
+      task.shared.requestId &&
+      completed !== task.completed
+    ) {
+      void updateSharedCompletion(task.shared.requestId, completed, completedAt)
+        .then((shared) => mergeSharedInfo(task.id, shared))
+        .catch((error: unknown) => {
+          setSpaceNotice(
+            error instanceof ApiError
+              ? error.message
+              : "The shared copy could not be updated right now.",
+          );
+        });
+    }
+
     if (completed && !task.completed) {
       const historyEntry: HistoryEntry = {
         id: createId(),
@@ -851,6 +1040,7 @@ export default function App() {
         createdByName: task.createdByName,
         assignedTo: task.assignedTo,
         assignedToName: task.assignedToName,
+        shared: task.shared ?? null,
       };
       setHistory((current) =>
         [historyEntry, ...current].slice(0, MAX_HISTORY),
@@ -879,7 +1069,11 @@ export default function App() {
     applyProgressUpdate(task, progress, note);
   }
 
-  function handleUpdate(id: string, draft: TaskDraft) {
+  function handleUpdate(
+    id: string,
+    draft: TaskDraft,
+    scope: SharedEditScope = "mine",
+  ) {
     const task = tasks.find((entry) => entry.id === id);
     if (!task) return;
 
@@ -914,6 +1108,22 @@ export default function App() {
       ),
     );
     announce(`Updated: ${draft.text}`);
+
+    if (
+      task.shared?.status === "active" &&
+      task.shared.requestId &&
+      scope === "both"
+    ) {
+      void updateSharedDetails(task.shared.requestId, draft, scope)
+        .then((shared) => mergeSharedInfo(id, shared))
+        .catch((error: unknown) => {
+          setSpaceNotice(
+            error instanceof ApiError
+              ? error.message
+              : "The other copy could not be updated right now.",
+          );
+        });
+    }
   }
 
   function handleAssign(id: string, memberId: string | null) {
@@ -961,6 +1171,18 @@ export default function App() {
     setTasks((current) => current.filter((entry) => entry.id !== id));
     pendingFocusRef.current = { index: Math.max(index, 0) };
     announce(`Deleted: ${task.text}`);
+
+    if (task.shared?.requestId) {
+      void deleteSharedTask(task.shared.requestId)
+        .then(() => loadSharedData())
+        .catch((error: unknown) => {
+          setSpaceNotice(
+            error instanceof ApiError
+              ? error.message
+              : "The shared link could not be removed right now.",
+          );
+        });
+    }
   }
 
   function handleClearCompleted() {
@@ -1057,6 +1279,31 @@ export default function App() {
               <span className="account__email">@{user.username}</span>
             </span>
             <button
+              className={`history-btn shared-btn${
+                pendingSharedCount > 0 ? " has-pending" : ""
+              }`}
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={sharedOpen}
+              aria-label={
+                pendingSharedCount > 0
+                  ? `Shared tasks: ${pendingSharedCount} request${
+                      pendingSharedCount === 1 ? "" : "s"
+                    } waiting`
+                  : "Shared tasks"
+              }
+              onClick={() => setSharedOpen(true)}
+              title="Personal shared tasks"
+            >
+              <ShareIcon />
+              <span className="history-btn__label">Shared</span>
+              {pendingSharedCount > 0 && (
+                <span className="history-btn__count" key={pendingSharedCount}>
+                  {pendingSharedCount}
+                </span>
+              )}
+            </button>
+            <button
               className="history-btn"
               type="button"
               aria-haspopup="dialog"
@@ -1095,6 +1342,18 @@ export default function App() {
               >
                 <LockIcon />
                 <span className="team-link__text">My tasks</span>
+              </button>
+              <button
+                className="team-link team-link--people"
+                type="button"
+                aria-haspopup="dialog"
+                onClick={() => setPeopleOpen(true)}
+              >
+                <PersonIcon />
+                <span className="team-link__text">Saved people</span>
+                {contacts.length > 0 && (
+                  <span className="team-link__count">{contacts.length}</span>
+                )}
               </button>
             </div>
 
@@ -1319,6 +1578,46 @@ export default function App() {
                   </select>
                 </label>
 
+                {!activeSpace && (
+                  <div className="field field--share">
+                    <label className="field__label" htmlFor="shareIdentifier">
+                      Share with
+                    </label>
+                    <input
+                      className="field__input"
+                      id="shareIdentifier"
+                      type="text"
+                      list="savedPeople"
+                      value={shareValue}
+                      onChange={(event) => setShareValue(event.target.value)}
+                      maxLength={254}
+                      placeholder="Username or email"
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                    />
+                    <datalist id="savedPeople">
+                      {contacts.map((contact) => (
+                        <option
+                          key={contact.id}
+                          value={contact.username}
+                          label={contact.email || undefined}
+                        />
+                      ))}
+                    </datalist>
+                    <label className="field__check">
+                      <input
+                        type="checkbox"
+                        checked={saveContact}
+                        onChange={(event) =>
+                          setSaveContact(event.target.checked)
+                        }
+                      />
+                      Save to people
+                    </label>
+                  </div>
+                )}
+
                 {activeSpace && isSpaceOwner && (
                   <label className="field field--assignee">
                     <span className="field__label">Assign to</span>
@@ -1450,6 +1749,37 @@ export default function App() {
           showAuthors={showAuthors}
           onClose={() => setHistoryOpen(false)}
           onClear={handleClearHistory}
+        />
+      )}
+
+      {peopleOpen && (
+        <PeopleDialog
+          contacts={contacts}
+          onClose={() => setPeopleOpen(false)}
+          onAdded={(contact) =>
+            setContacts((current) =>
+              current.some((entry) => entry.id === contact.id)
+                ? current
+                : [...current, contact],
+            )
+          }
+          onRemoved={(contactId) =>
+            setContacts((current) =>
+              current.filter((entry) => entry.id !== contactId),
+            )
+          }
+        />
+      )}
+
+      {sharedOpen && (
+        <SharedTasksDialog
+          incoming={sharedRequests.incoming}
+          outgoing={sharedRequests.outgoing}
+          onClose={() => setSharedOpen(false)}
+          onChange={() => {
+            void loadSharedData();
+            void reloadCurrentData();
+          }}
         />
       )}
 

@@ -12,6 +12,7 @@ import {
   parsePriority,
   PRIORITIES,
   PRIORITY_LABELS,
+  type SharedEditScope,
   type Task,
   type TaskDraft,
   type TaskPriority,
@@ -22,6 +23,7 @@ import {
   NoteIcon,
   PencilIcon,
   TrashIcon,
+  UsersIcon,
 } from "./Icons";
 
 interface TaskItemProps {
@@ -34,7 +36,11 @@ interface TaskItemProps {
   onToggle: (id: string, completed: boolean) => void;
   onProgress: (id: string, progress: number) => void;
   onLogProgress: (id: string, progress: number, note: string) => void;
-  onUpdate: (id: string, draft: TaskDraft) => void;
+  onUpdate: (
+    id: string,
+    draft: TaskDraft,
+    scope?: SharedEditScope,
+  ) => void;
   onDelete: (id: string) => void;
 }
 
@@ -73,6 +79,7 @@ export default function TaskItem({
     priority: task.priority,
   });
   const [draftError, setDraftError] = useState(false);
+  const [editScope, setEditScope] = useState<SharedEditScope>("mine");
 
   // Completing, reopening, or switching tasks discards an unsaved slider draft.
   useEffect(() => {
@@ -89,6 +96,23 @@ export default function TaskItem({
     (member) => member.id === task.assignedTo,
   );
   const assigneeName = task.assignedToName ?? assignedMember?.username ?? null;
+  const sharedInfo = task.shared ?? null;
+  const otherPerson = sharedInfo?.people.find(
+    (person) => person.id !== currentUserId,
+  ) ?? null;
+  const otherName = otherPerson?.username ?? sharedInfo?.ownerName ?? null;
+  let sharedLabel = "";
+  if (sharedInfo && otherName) {
+    if (sharedInfo.status === "pending") {
+      sharedLabel = `Waiting for @${otherName} to accept`;
+    } else if (sharedInfo.status === "declined" || otherPerson?.declined) {
+      sharedLabel = `@${otherName} removed their copy`;
+    } else if (otherPerson?.completed) {
+      sharedLabel = `@${otherName} finished their copy`;
+    } else {
+      sharedLabel = `@${otherName} still has this to do`;
+    }
+  }
   // Saved progress is a floor: work already done cannot be undone with the slider.
   const cardProgress = Math.max(
     task.progress,
@@ -113,6 +137,7 @@ export default function TaskItem({
       priority: task.priority,
     });
     setDraftError(false);
+    setEditScope("mine");
     setLogging(false);
     setEditing(true);
   }
@@ -131,12 +156,16 @@ export default function TaskItem({
       return;
     }
 
-    onUpdate(task.id, {
-      text: text.slice(0, 120),
-      description: draft.description.trim().slice(0, 600),
-      deadline: normalizeDeadline(draft.deadline),
-      priority: draft.priority,
-    });
+    onUpdate(
+      task.id,
+      {
+        text: text.slice(0, 120),
+        description: draft.description.trim().slice(0, 600),
+        deadline: normalizeDeadline(draft.deadline),
+        priority: draft.priority,
+      },
+      sharedInfo ? editScope : undefined,
+    );
     setEditing(false);
     setDraftError(false);
   }
@@ -212,6 +241,17 @@ export default function TaskItem({
               title={`Priority: ${PRIORITY_LABELS[task.priority]}`}
             >
               {PRIORITY_LABELS[task.priority]}
+            </span>
+          )}
+          {sharedLabel && (
+            <span
+              className={`task__shared is-${sharedInfo?.status ?? "pending"}${
+                otherPerson?.completed ? " is-done" : ""
+              }`}
+              title="This is a personal task shared with one other person. Your checkbox only changes your own copy."
+            >
+              <UsersIcon />
+              {sharedLabel}
             </span>
           )}
           {showAuthors && task.createdByName && (
@@ -629,6 +669,25 @@ export default function TaskItem({
               </label>
             </div>
           </div>
+
+          {sharedInfo && (
+            <label className="field task-editor__scope">
+              <span className="field__label">Apply this edit to</span>
+              <select
+                className="field__input"
+                value={editScope}
+                onChange={(event) =>
+                  setEditScope(event.target.value as SharedEditScope)
+                }
+              >
+                <option value="mine">Only my list</option>
+                <option value="both">Both people&apos;s lists</option>
+              </select>
+              <span className="field__hint">
+                Completion always stays separate, whichever you choose.
+              </span>
+            </label>
+          )}
 
           {draftError && (
             <p className="task-editor__error" role="alert">
