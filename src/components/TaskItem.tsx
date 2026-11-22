@@ -8,6 +8,9 @@ import {
   describeDeadline,
   formatHistoryDate,
   normalizeDeadline,
+  PRIORITIES,
+  PRIORITY_LABELS,
+  type Priority,
   type Task,
   type TaskDraft,
 } from "../lib/storage";
@@ -37,6 +40,7 @@ interface DraftState {
   text: string;
   description: string;
   deadline: string;
+  priority: Priority;
 }
 
 export default function TaskItem({
@@ -64,6 +68,7 @@ export default function TaskItem({
     text: task.text,
     description: task.description,
     deadline: task.deadline ?? "",
+    priority: task.priority,
   });
   const [draftError, setDraftError] = useState(false);
 
@@ -103,6 +108,7 @@ export default function TaskItem({
       text: task.text,
       description: task.description,
       deadline: task.deadline ?? "",
+      priority: task.priority,
     });
     setDraftError(false);
     setLogging(false);
@@ -127,6 +133,7 @@ export default function TaskItem({
       text: text.slice(0, 120),
       description: draft.description.trim().slice(0, 600),
       deadline: normalizeDeadline(draft.deadline),
+      priority: draft.priority,
     });
     setEditing(false);
     setDraftError(false);
@@ -197,6 +204,12 @@ export default function TaskItem({
         )}
 
         <div className="task__meta">
+          <span
+            className={`task__priority is-${task.priority}`}
+            title={`Priority: ${PRIORITY_LABELS[task.priority]}`}
+          >
+            {PRIORITY_LABELS[task.priority]}
+          </span>
           {showAuthors && task.createdByName && (
             <span className="task__author">
               Added by @{task.createdByName}
@@ -573,21 +586,43 @@ export default function TaskItem({
               />
             </label>
 
-            <label className="field field--deadline">
-              <span className="field__label">Deadline</span>
-              <input
-                className="field__input"
-                type="datetime-local"
-                step={60}
-                value={draft.deadline}
-                onChange={(event) =>
-                  setDraft((current) => ({
-                    ...current,
-                    deadline: event.target.value,
-                  }))
-                }
-              />
-            </label>
+            <div className="task-editor__row">
+              <label className="field field--deadline">
+                <span className="field__label">Deadline</span>
+                <input
+                  className="field__input"
+                  type="datetime-local"
+                  step={60}
+                  value={draft.deadline}
+                  onChange={(event) =>
+                    setDraft((current) => ({
+                      ...current,
+                      deadline: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+
+              <label className="field field--priority">
+                <span className="field__label">Priority</span>
+                <select
+                  className="field__input"
+                  value={draft.priority}
+                  onChange={(event) =>
+                    setDraft((current) => ({
+                      ...current,
+                      priority: event.target.value as Priority,
+                    }))
+                  }
+                >
+                  {PRIORITIES.map((priority) => (
+                    <option key={priority} value={priority}>
+                      {PRIORITY_LABELS[priority]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
           </div>
 
           {draftError && (

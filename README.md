@@ -1,6 +1,6 @@
 # Tally
 
-A calm task manager built with **React, TypeScript, and Vite**. Add tasks with descriptions, deadlines, and timed progress notes; keep a completion history that shows late finishes. Data is stored in a local JSON file through a small Node backend, so it survives closing the app or the browser.
+A calm task manager built with **React, TypeScript, and Vite**. Add tasks with descriptions, deadlines, priorities, and timed progress notes; keep a completion history that shows late finishes. Data is stored in a local JSON file through a small Node backend, so it survives closing the app or the browser.
 
 Tally has username/password accounts with an email on file. Every account gets its own private tasks and history, and you can create **shared lists** and invite other accounts by username or email. Everyone in a shared list sees the same tasks, progress steps, and completion history; everything outside that list stays personal. A dedicated **Team work** sidebar keeps shared lists separate from your own tasks.
 
@@ -43,14 +43,15 @@ npm run preview    # Preview the production build (run the API separately)
 - List owners can add and remove people, approve or reject join requests, assign tasks, and delete the list
 - Members can suggest new people by username or email; the owner approves each request, and the requester can cancel it
 - Add a task with the input or by pressing **Enter**
-- Expand **Details** while adding a task to include a description, a date + time deadline, and (as a list owner) an assignee
-- Tasks are ordered by the nearest deadline first; tasks without a deadline follow, and completed tasks settle below the open ones
+- Expand **Details** while adding a task to include a description, a date + time deadline, a priority, and (as a list owner) an assignee
+- Give every task a priority of **Low**, **Medium**, **High**, or **Urgent**; new and older tasks default to **Medium**, and the badge is visible on the task row and in its saved history snapshot
+- Tasks are ordered by the nearest deadline first; tasks without a deadline follow, and completed tasks settle below the open ones. Priority is shown as a badge but does not change this order
 - Drag a task's progress slider to preview a new value; nothing is saved or logged until you press **Save progress** (or **Discard** to go back). Reaching 100% and saving completes the task
 - Saved progress is a floor: the slider starts at the saved percentage and can only move forward, so a logged step cannot be undone by accident. Reopen a task to reset it
 - Use **Log progress** to update progress and note what you got done; notes are kept per task
 - Expand **Progress steps** on a task to see every update, note, assignment, completion, and reopen, with the most recent entry at the top
 - Click the checkbox to complete a task (sets progress to 100%) or reopen it
-- Edit a task's title, description, or deadline inline with the pencil button
+- Edit a task's title, description, deadline, or priority inline with the pencil button; a priority change is recorded in the progress steps
 - Deadline chips show **Due today**, **Due tomorrow**, or the date and time, with overdue styling
 - Every completion is saved to the list's **History** with a timestamp; late completions show how late they were
 - Expand **Task & progress** in history to see the full task snapshot (description, deadline, creator, assignee, closer) and every progress step
@@ -112,8 +113,8 @@ vite.config.ts               Vite configuration (port 4173, API proxy)
 - Each user record keeps a `theme` preference (`light`, `dark`, or `system`); new accounts start on `system`
 - Personal tasks and history live in `states[userId]`, so personal data is fully isolated
 - Shared lists live in `spaces` (with pending `requests`), and their tasks/history live in `spaceStates[spaceId]`
-- Tasks keep a chronological `activity` log (created, progress, note, assigned, edited, completed, reopened) plus their current assignee
-- Each history entry stores a full task snapshot and a copy of the activity timeline at the moment it was completed
+- Tasks keep a `priority` (`low`, `medium`, `high`, or `urgent`), a chronological `activity` log (created, progress, note, assigned, edited, completed, reopened), and their current assignee
+- Each history entry stores a full task snapshot, including its priority, and a copy of the activity timeline at the moment it was completed
 
 ## Storage
 
@@ -133,4 +134,4 @@ vite.config.ts               Vite configuration (port 4173, API proxy)
 - A pre-account `data/tally.json` (`{ tasks, history }`) is kept as `legacy` and adopted by the first account that registers
 - Version 2 stores are upgraded automatically: each existing account gets a username derived from its email, keeping the account and its data intact
 
-Everything stays on your machine. To back up all accounts, personal tasks, and shared lists, copy `data/tally.json`. Older saved tasks are upgraded automatically with an empty description, no deadline, 0% progress, and no progress notes; date-only deadlines become the end of that day. Tasks saved before activity tracking get a readable timeline rebuilt from their existing progress notes, and tasks without an assignee stay unassigned.
+Everything stays on your machine. To back up all accounts, personal tasks, and shared lists, copy `data/tally.json`. Older saved tasks are upgraded automatically with an empty description, no deadline, **medium** priority, 0% progress, and no progress notes; date-only deadlines become the end of that day. Tasks saved before activity tracking get a readable timeline rebuilt from their existing progress notes, and tasks without an assignee stay unassigned.

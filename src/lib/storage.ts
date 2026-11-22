@@ -28,12 +28,15 @@ export interface TaskActivity {
   username: string | null;
 }
 
+export type Priority = "low" | "medium" | "high" | "urgent";
+
 export interface Task {
   id: string;
   text: string;
   description: string;
   /** Local date and time in `YYYY-MM-DDTHH:mm` form. */
   deadline: string | null;
+  priority: Priority;
   progress: number;
   progressNotes: ProgressNote[];
   /** Chronological log of every change made to this task. */
@@ -53,6 +56,7 @@ export interface TaskDraft {
   text: string;
   description: string;
   deadline: string | null;
+  priority: Priority;
 }
 
 export interface HistoryEntry {
@@ -63,6 +67,8 @@ export interface HistoryEntry {
   description: string;
   /** Deadline snapshot taken when the task was completed. */
   deadline: string | null;
+  /** Priority snapshot taken when the task was completed. */
+  priority: Priority;
   progress: number;
   activity: TaskActivity[];
   completedAt: number;
@@ -86,6 +92,21 @@ export const MAX_HISTORY = 1000;
 export const MAX_PROGRESS_NOTES = 200;
 export const MAX_ACTIVITY = 300;
 
+export const DEFAULT_PRIORITY: Priority = "medium";
+export const PRIORITIES: readonly Priority[] = [
+  "low",
+  "medium",
+  "high",
+  "urgent",
+];
+export const PRIORITY_LABELS: Record<Priority, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  urgent: "Urgent",
+};
+
+const PRIORITY_SET: ReadonlySet<string> = new Set(PRIORITIES);
 const ACTIVITY_TYPES: ReadonlySet<ActivityType> = new Set([
   "created",
   "progress",
@@ -117,6 +138,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function finiteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Existing tasks without a priority are treated as medium priority. */
+export function parsePriority(value: unknown): Priority {
+  if (typeof value !== "string") return DEFAULT_PRIORITY;
+  const normalized = value.trim().toLowerCase();
+  return PRIORITY_SET.has(normalized) ? (normalized as Priority) : DEFAULT_PRIORITY;
 }
 
 export function createId(): string {
@@ -346,6 +374,7 @@ export function parseTasks(value: unknown): Task[] {
       text,
       description,
       deadline: normalizeDeadline(item.deadline),
+      priority: parsePriority(item.priority),
       progress,
       progressNotes: progressNotes.slice(0, MAX_PROGRESS_NOTES),
       activity,
@@ -422,6 +451,7 @@ export function parseHistory(value: unknown): HistoryEntry[] {
       text,
       description,
       deadline: normalizeDeadline(item.deadline),
+      priority: parsePriority(item.priority),
       progress: clampProgress(finiteNumber(item.progress) ?? 100),
       activity,
       completedAt,
@@ -464,6 +494,7 @@ export function createInitialHistory(tasks: Task[]): HistoryEntry[] {
         text: task.text,
         description: task.description,
         deadline: task.deadline,
+        priority: task.priority,
         progress: 100,
         activity,
         completedAt,

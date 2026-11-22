@@ -28,13 +28,18 @@ import {
   clearLegacyData,
   createActivity,
   createId,
+  DEFAULT_PRIORITY,
   describeDeadline,
   formatToday,
   normalizeDeadline,
   parseDeadlineDate,
+  parsePriority,
+  PRIORITIES,
+  PRIORITY_LABELS,
   readLegacyData,
   type Filter,
   type HistoryEntry,
+  type Priority,
   type ProgressNote,
   type Task,
   type TaskActivity,
@@ -124,6 +129,7 @@ export default function App() {
   const [inputValue, setInputValue] = useState("");
   const [descriptionValue, setDescriptionValue] = useState("");
   const [deadlineValue, setDeadlineValue] = useState("");
+  const [priorityValue, setPriorityValue] = useState<Priority>(DEFAULT_PRIORITY);
   const [assigneeValue, setAssigneeValue] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [inputError, setInputError] = useState(false);
@@ -631,6 +637,7 @@ export default function App() {
       text: text.slice(0, 120),
       description: descriptionValue.trim().slice(0, 600),
       deadline: normalizeDeadline(deadlineValue),
+      priority: priorityValue,
       progress: 0,
       progressNotes: [],
       activity,
@@ -648,6 +655,7 @@ export default function App() {
     setInputValue("");
     setDescriptionValue("");
     setDeadlineValue("");
+    setPriorityValue(DEFAULT_PRIORITY);
     setAssigneeValue("");
     setDetailsOpen(false);
     setInputError(false);
@@ -698,6 +706,7 @@ export default function App() {
         text: task.text,
         description: task.description,
         deadline: task.deadline,
+        priority: task.priority,
         progress: 100,
         activity,
         completedAt,
@@ -831,6 +840,7 @@ export default function App() {
         text: task.text,
         description: task.description,
         deadline: task.deadline,
+        priority: task.priority,
         progress: 100,
         activity,
         completedAt: now,
@@ -878,6 +888,7 @@ export default function App() {
     if ((draft.deadline ?? null) !== (task.deadline ?? null)) {
       changes.push("deadline");
     }
+    if (draft.priority !== task.priority) changes.push("priority");
 
     const event = createActivity({
       type: "edited",
@@ -1287,6 +1298,23 @@ export default function App() {
                     value={deadlineValue}
                     onChange={(event) => setDeadlineValue(event.target.value)}
                   />
+                </label>
+
+                <label className="field field--priority">
+                  <span className="field__label">Priority</span>
+                  <select
+                    className="field__input"
+                    value={priorityValue}
+                    onChange={(event) =>
+                      setPriorityValue(parsePriority(event.target.value))
+                    }
+                  >
+                    {PRIORITIES.map((priority) => (
+                      <option key={priority} value={priority}>
+                        {PRIORITY_LABELS[priority]}
+                      </option>
+                    ))}
+                  </select>
                 </label>
 
                 {activeSpace && isSpaceOwner && (

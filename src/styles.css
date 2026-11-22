@@ -32,6 +32,19 @@
   --gold: #8a672a;
   --gold-soft: #f4ecd9;
 
+  --priority-low-fg: #356b50;
+  --priority-low-bg: #e3f1e8;
+  --priority-low-dot: #4f9a70;
+  --priority-medium-fg: #8a672a;
+  --priority-medium-bg: #f4ecd9;
+  --priority-medium-dot: #c79a45;
+  --priority-high-fg: #b9553e;
+  --priority-high-bg: #f8e6df;
+  --priority-high-dot: #e57c5e;
+  --priority-urgent-fg: #a4215e;
+  --priority-urgent-bg: #fde4ee;
+  --priority-urgent-dot: #dc2f75;
+
   --ring-track: #e6dfd3;
   --track: rgba(41, 34, 60, 0.1);
   --checkbox-border: #c8c0d5;
@@ -90,6 +103,19 @@
   --warm-soft: rgba(242, 144, 122, 0.15);
   --gold: #e0b878;
   --gold-soft: rgba(224, 184, 120, 0.14);
+
+  --priority-low-fg: #8bd3ab;
+  --priority-low-bg: rgba(102, 190, 140, 0.16);
+  --priority-low-dot: #69c795;
+  --priority-medium-fg: #e0b878;
+  --priority-medium-bg: rgba(224, 184, 120, 0.16);
+  --priority-medium-dot: #d6a354;
+  --priority-high-fg: #f2907a;
+  --priority-high-bg: rgba(242, 144, 122, 0.16);
+  --priority-high-dot: #ee8c70;
+  --priority-urgent-fg: #ff8ec0;
+  --priority-urgent-bg: rgba(255, 82, 154, 0.18);
+  --priority-urgent-dot: #ff5a9d;
 
   --ring-track: rgba(255, 255, 255, 0.1);
   --track: rgba(255, 255, 255, 0.12);
@@ -1072,7 +1098,7 @@ h1 {
 
 .composer__details {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 220px;
+  grid-template-columns: minmax(0, 1fr) 190px 130px;
   gap: 14px;
   margin-top: 5px;
   padding: 14px 7px 5px 10px;
@@ -1081,7 +1107,7 @@ h1 {
 }
 
 .composer__details.has-assignee {
-  grid-template-columns: minmax(0, 1fr) 190px 170px;
+  grid-template-columns: minmax(0, 1fr) 160px 130px 140px;
 }
 
 @keyframes details-in {
@@ -1158,6 +1184,14 @@ h1 {
 
 .field--deadline .field__input {
   max-width: 230px;
+}
+
+.field--priority {
+  align-content: start;
+}
+
+.field--priority .field__input {
+  cursor: pointer;
 }
 
 .btn-add {
@@ -1453,6 +1487,52 @@ h1 {
   align-items: center;
   gap: 7px 10px;
   margin-top: 8px;
+}
+
+.task__priority {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 750;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.task__priority::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--priority-dot, currentColor);
+  content: "";
+}
+
+.task__priority.is-low {
+  --priority-dot: var(--priority-low-dot);
+  color: var(--priority-low-fg);
+  background: var(--priority-low-bg);
+}
+
+.task__priority.is-medium {
+  --priority-dot: var(--priority-medium-dot);
+  color: var(--priority-medium-fg);
+  background: var(--priority-medium-bg);
+}
+
+.task__priority.is-high {
+  --priority-dot: var(--priority-high-dot);
+  color: var(--priority-high-fg);
+  background: var(--priority-high-bg);
+}
+
+.task__priority.is-urgent {
+  --priority-dot: var(--priority-urgent-dot);
+  color: var(--priority-urgent-fg);
+  background: var(--priority-urgent-bg);
 }
 
 .task__deadline {
@@ -1928,6 +2008,12 @@ h1 {
 
 .task-editor__fields {
   display: grid;
+  gap: 13px;
+}
+
+.task-editor__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 13px;
 }
 
@@ -3010,6 +3096,10 @@ body.is-modal-open {
 
   .field--deadline .field__input {
     max-width: none;
+  }
+
+  .task-editor__row {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .btn-add {

@@ -16,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 type ThemePreference = "light" | "dark" | "system";
+type Priority = "low" | "medium" | "high" | "urgent";
 
 interface StoredUser {
   id: string;
@@ -152,6 +153,13 @@ const PASSWORD_MAX_LENGTH = 200;
 const USERNAME_MIN_LENGTH = 3;
 const USERNAME_MAX_LENGTH = 24;
 const SPACE_NAME_MAX_LENGTH = 60;
+const DEFAULT_PRIORITY: Priority = "medium";
+const PRIORITIES: ReadonlySet<string> = new Set<Priority>([
+  "low",
+  "medium",
+  "high",
+  "urgent",
+]);
 
 const MIME_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
@@ -206,13 +214,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function normalizePriority(value: unknown): Priority {
+  if (typeof value !== "string") return DEFAULT_PRIORITY;
+  const normalized = value.trim().toLowerCase();
+  return PRIORITIES.has(normalized) ? (normalized as Priority) : DEFAULT_PRIORITY;
+}
+
+function withPriority(value: unknown): unknown {
+  return isRecord(value)
+    ? { ...value, priority: normalizePriority(value.priority) }
+    : value;
+}
+
 function sanitizeState(value: unknown): TallyState {
   const record = isRecord(value) ? value : {};
   const tasks = Array.isArray(record.tasks)
-    ? record.tasks.slice(0, MAX_TASKS)
+    ? record.tasks.slice(0, MAX_TASKS).map(withPriority)
     : [];
   const history = Array.isArray(record.history)
-    ? record.history.slice(0, MAX_HISTORY)
+    ? record.history.slice(0, MAX_HISTORY).map(withPriority)
     : [];
 
   return { tasks, history };
