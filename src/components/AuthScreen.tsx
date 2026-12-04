@@ -1,13 +1,14 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   ApiError,
+  fetchAuthProviders,
   login,
   register,
   type AuthUser,
   type ThemePreference,
 } from "../lib/api";
 import ThemeSwitch from "./ThemeSwitch";
-import { CheckIcon } from "./Icons";
+import { CheckIcon, GoogleIcon } from "./Icons";
 
 interface AuthScreenProps {
   notice: string;
@@ -34,8 +35,40 @@ export default function AuthScreen({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [googleReady, setGoogleReady] = useState<boolean | null>(null);
 
   const isRegister = mode === "register";
+
+  useEffect(() => {
+    let cancelled = false;
+
+    fetchAuthProviders()
+      .then((providers) => {
+        if (!cancelled) setGoogleReady(providers.google);
+      })
+      .catch(() => {
+        // The button still works if the provider check itself fails.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  function handleGoogleSignIn() {
+    if (submitting) return;
+
+    if (googleReady === false) {
+      setError(
+        "Google sign-in isn't configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env, then restart the app.",
+      );
+      return;
+    }
+
+    setError("");
+    setSubmitting(true);
+    window.location.assign("/api/auth/google/start");
+  }
 
   function switchMode() {
     setMode((current) => (current === "login" ? "register" : "login"));
@@ -157,8 +190,8 @@ export default function AuthScreen({
           </h1>
           <p className="auth__subtitle">
             {isRegister
-              ? "Keep tasks private, or invite people to a shared list. Your account works on this computer."
-              : "Your tasks, deadlines, and history are waiting for you."}
+              ? "Keep tasks private, or invite people to a shared list. Use Google above, or create a Tally account below."
+              : "Your tasks, deadlines, and history are waiting. Sign in with Google or your Tally account."}
           </p>
         </section>
 
@@ -167,6 +200,28 @@ export default function AuthScreen({
             {notice}
           </p>
         )}
+
+        <div className="auth__social">
+          <button
+            className="auth__google"
+            type="button"
+            onClick={handleGoogleSignIn}
+            disabled={submitting || googleReady === false}
+          >
+            <GoogleIcon />
+            <span>Continue with Google</span>
+          </button>
+          {googleReady === false && (
+            <p className="auth__google-hint">
+              Google sign-in is ready to switch on once this server has Google
+              OAuth credentials.
+            </p>
+          )}
+        </div>
+
+        <p className="auth__divider">
+          <span>or use your Tally account</span>
+        </p>
 
         <form className="auth__form" onSubmit={handleSubmit} noValidate>
           {isRegister ? (

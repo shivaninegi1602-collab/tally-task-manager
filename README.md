@@ -2,7 +2,9 @@
 
 A calm task manager built with **React, TypeScript, and Vite**. Add tasks with descriptions, deadlines, priorities, and timed progress notes; keep a completion history that shows late finishes. Data is stored in a local JSON file through a small Node backend, so it survives closing the app or the browser.
 
-Tally has username/password accounts with an email on file. Every account gets its own private tasks and history. **Shared lists** are for team work: everyone in one sees the same tasks, progress steps, and completion history, and a dedicated **Team work** sidebar keeps them separate from your own tasks. For one-to-one errands that shouldn't become team work, you can also share a personal task directly with another Tally account. Each person gets their own copy in **My tasks**, with their own checkbox.
+Tally has username/password accounts with an email on file, and can also sign you in with **Google**. Every account gets its own private tasks and history. **Shared lists** are for team work: everyone in one sees the same tasks, progress steps, and completion history, and a dedicated **Team work** sidebar keeps them separate from your own tasks. For one-to-one errands that shouldn't become team work, you can also share a personal task directly with another Tally account. Each person gets their own copy in **My tasks**, with their own checkbox.
+
+Click your account pill in the header to open **Profile**, which shows your username, email, sign-in method, member-since date, activity counts, and a theme switch. When you finish a task, its history entry is saved immediately and the card stays on screen for 15 seconds with a countdown before it settles into **History**.
 
 Each account also chooses its own **light**, **dark**, or **system** theme. The preference is saved on the server, so the same person gets the same look on every browser they sign in from.
 
@@ -19,7 +21,7 @@ Tally needs **Node.js 24 or newer**: the backend and dev runner are TypeScript f
 
 `npm run dev` starts both the Vite frontend and the local data API (port `4175`). Vite proxies `/api` requests to it.
 
-On first visit, choose **Create an account** to register with a username, an email, and a password of at least 8 characters. You stay signed in for 30 days on that browser. Afterwards you can sign in with either your username or your email.
+On first visit, choose **Create an account** to register with a username, an email, and a password of at least 8 characters, or continue with **Google** if the server has Google OAuth credentials (see [Google sign-in](#google-sign-in)). You stay signed in for 30 days on that browser. Afterwards you can sign in with either your username or your email.
 
 ## Scripts
 
@@ -35,6 +37,8 @@ npm run preview    # Preview the production build (run the API separately)
 ## Features
 
 - Register with a unique username, email, and password; sign in with either username or email
+- Sign in with **Google** when OAuth credentials are configured; Google accounts link to an existing account with the same verified email
+- Open your **Profile** from the header account pill to see your account details, activity counts, theme switch, and sign-out
 - Each account has private tasks, history, and progress notes
 - Create shared lists and invite other accounts by username **or email**
 - A separate **Team work** sidebar lists your shared lists and highlights pending join requests
@@ -54,7 +58,8 @@ npm run preview    # Preview the production build (run the API separately)
 - Saved progress is a floor: the slider starts at the saved percentage and can only move forward, so a logged step cannot be undone by accident. Reopen a task to reset it
 - Use **Log progress** to update progress and note what you got done; notes are kept per task
 - Expand **Progress steps** on a task to see every update, note, assignment, completion, and reopen, with the most recent entry at the top
-- Click the checkbox to complete a task (sets progress to 100%) or reopen it
+- Click the checkbox to complete a task (sets progress to 100%) or reopen it; completion is written to **History** immediately
+- A finished task stays on the current list for **15 seconds** with a countdown badge, then leaves **All** and **Active** but remains available under **Done** and in **History**
 - Edit a task's title, description, deadline, or priority inline with the pencil button, including clearing a priority back to **No priority**; a priority change is recorded in the progress steps
 - Deadline chips show **Due today**, **Due tomorrow**, or the date and time, with overdue styling
 - Every completion is saved to the list's **History** with a timestamp; late completions show how late they were
@@ -105,6 +110,7 @@ src/
     HistoryDialog.tsx        Completion history with full task snapshots and step timelines
     Icons.tsx                Shared SVG icons
     PeopleDialog.tsx         Manage saved people for personal sharing
+    ProfileDialog.tsx        Account details, activity counts, theme, and sign-out
     SharedTasksDialog.tsx    Review incoming requests and outgoing shared tasks
     SpaceDialog.tsx          Create teams, invite members, and review join requests
     TaskItem.tsx             Task row with shared status, assignment, progress, and activity
@@ -124,6 +130,29 @@ public/
 vite.config.ts               Vite configuration (port 4173, API proxy)
 ```
 
+## Google sign-in
+
+Google sign-in is optional and stays off until you add OAuth credentials to a local `.env` file. The file is Git-ignored; `.env.example` shows the shape.
+
+1. Create an OAuth client (type **Web application**) at <https://console.cloud.google.com/apis/credentials>.
+2. Add `http://localhost:4173/api/auth/google/callback` as an **Authorized redirect URI**.
+3. Copy `.env.example` to `.env` and fill in `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+4. Restart `npm run dev` so the API picks up the values.
+
+```dotenv
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-client-secret
+# Only needed when the app is not reached at http://localhost:4173
+# GOOGLE_REDIRECT_URI=http://localhost:4173/api/auth/google/callback
+```
+
+How it behaves:
+
+- The sign-in page shows **Continue with Google**; without credentials the button is disabled with a setup hint.
+- The server uses the authorization-code flow with a state cookie, then reads the verified email from Google.
+- A Google account that matches an existing Tally email is linked to that account. A new email creates a Tally account with a username derived from the email.
+- Tally never receives or stores your Google password. The Google account id and avatar URL are saved with your Tally user record.
+
 ## Authentication
 
 - Accounts are stored in `data/tally.json` under `users`; passwords are hashed with scrypt and a per-user salt, never stored in plain text
@@ -132,6 +161,8 @@ vite.config.ts               Vite configuration (port 4173, API proxy)
 - Sessions are stored server-side as hashes and are removed on sign-out or expiry
 - Repeated failed sign-ins from the same address for the same identifier are rate limited
 - Each user record keeps a `theme` preference (`light`, `dark`, or `system`); new accounts start on `system`
+- Google accounts add a Google account id and optional avatar URL to the user record; an existing account is linked only when Google reports a verified email that matches
+- The profile API returns the account's `createdAt`, whether Google is connected, and the avatar URL
 - Personal tasks and history live in `states[userId]`, so personal data is fully isolated
 - Shared lists live in `spaces` (with pending `requests`), and their tasks/history live in `spaceStates[spaceId]`
 - Saved people live in `contacts`; one-to-one personal shares live in `sharedTaskRequests` and carry an immutable task id used to keep both copies in sync
@@ -143,6 +174,7 @@ vite.config.ts               Vite configuration (port 4173, API proxy)
 
 - Data file: `data/tally.json` (store `version: 4`)
 - Auth API: `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`
+- Google OAuth API: `GET /api/auth/providers`, `GET /api/auth/google/start`, `GET /api/auth/google/callback`
 - Theme API: `PUT /api/auth/theme` with `{ theme: "light" | "dark" | "system" }`
 - Shared-list API:
   - `GET /api/spaces`, `POST /api/spaces`

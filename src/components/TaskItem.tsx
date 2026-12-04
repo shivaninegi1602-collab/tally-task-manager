@@ -20,6 +20,7 @@ import {
 import type { SpaceMember } from "../lib/api";
 import {
   CalendarIcon,
+  ClockIcon,
   NoteIcon,
   PencilIcon,
   TrashIcon,
@@ -28,6 +29,8 @@ import {
 
 interface TaskItemProps {
   task: Task;
+  /** Seconds left before a finished task settles into history. */
+  completionSecondsLeft?: number | null;
   showAuthors?: boolean;
   members?: SpaceMember[];
   canAssign?: boolean;
@@ -53,6 +56,7 @@ interface DraftState {
 
 export default function TaskItem({
   task,
+  completionSecondsLeft = null,
   showAuthors = false,
   members = [],
   canAssign = false,
@@ -288,6 +292,15 @@ export default function TaskItem({
             <span className="task__deadline task__deadline--empty">
               <CalendarIcon />
               No deadline
+            </span>
+          )}
+          {task.completed && completionSecondsLeft !== null && (
+            <span
+              className="task__settle"
+              title="Finished tasks move to History automatically."
+            >
+              <ClockIcon />
+              History in {completionSecondsLeft}s
             </span>
           )}
           <span

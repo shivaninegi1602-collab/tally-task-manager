@@ -26,6 +26,10 @@ interface StoredUser {
   passwordHash: string;
   createdAt: number;
   theme: ThemePreference;
+  /** Google's stable account id, once the account has been linked. */
+  googleId?: string | null;
+  /** Avatar supplied by Google, if the account signed in with Google. */
+  avatarUrl?: string | null;
 }
 
 interface Session {
@@ -135,6 +139,8 @@ interface UserRecordLike {
   username?: unknown;
   createdAt?: unknown;
   theme?: unknown;
+  googleId?: unknown;
+  avatarUrl?: unknown;
 }
 
 interface SpaceRecordLike {
@@ -158,6 +164,13 @@ class HttpError extends Error {
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args: string[] = process.argv.slice(2);
+
+// .env is optional; it is the easiest place to keep Google OAuth credentials.
+try {
+  process.loadEnvFile(path.join(root, ".env"));
+} catch {
+  // No .env file, or the running Node version does not support loadEnvFile.
+}
 
 function argValue(name: string, fallback: string): string {
   const index = args.indexOf(name);
@@ -189,6 +202,17 @@ const PASSWORD_MAX_LENGTH = 200;
 const USERNAME_MIN_LENGTH = 3;
 const USERNAME_MAX_LENGTH = 24;
 const SPACE_NAME_MAX_LENGTH = 60;
+
+const GOOGLE_CLIENT_ID = (process.env.GOOGLE_CLIENT_ID ?? "").trim();
+const GOOGLE_CLIENT_SECRET = (process.env.GOOGLE_CLIENT_SECRET ?? "").trim();
+const GOOGLE_REDIRECT_URI = (process.env.GOOGLE_REDIRECT_URI ?? "").trim();
+const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo";
+const OAUTH_STATE_COOKIE = "tally_oauth_state";
+const OAUTH_STATE_TTL_SECONDS = 10 * 60;
+const googleConfigured = Boolean(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET);
+
 const DEFAULT_PRIORITY: TaskPriority = null;
 const PRIORITIES: ReadonlySet<string> = new Set<Priority>([
   "low",
@@ -379,6 +403,14 @@ function normalizeStore(raw: unknown): Store {
       createdAt:
         typeof user.createdAt === "number" ? user.createdAt : Date.now(),
       theme: normalizeTheme(user.theme),
+      googleId:
+        typeof user.googleId === "string" && user.googleId.trim()
+          ? user.googleId.trim()
+          : null,
+      avatarUrl:
+        typeof user.avatarUrl === "string" && user.avatarUrl.startsWith("https://")
+          ? user.avatarUrl.slice(0, 500)
+          : null,
     };
   });
   const userIds = new Set(users.map((user) => user.id));
@@ -765,12 +797,18 @@ function publicUser(user: StoredUser): {
   username: string;
   email: string;
   theme: ThemePreference;
+  createdAt: number;
+  googleConnected: boolean;
+  avatarUrl: string | null;
 } {
   return {
     id: user.id,
     username: user.username,
     email: user.email,
     theme: normalizeTheme(user.theme),
+    createdAt: user.createdAt,
+    googleConnected: Boolean(user.googleId),
+    avatarUrl: user.avatarUrl ?? null,
   };
 }
 
@@ -1119,15 +1157,307 @@ function methodNotAllowed(response: ServerResponse, allow: string): void {
   sendJson(response, 405, { error: "Method not allowed." }, { Allow: allow });
 }
 
+/* ---------- Google sign-in ---------- */
+
+function appOrigin(request: IncomingMessage): string {
+  const host = request.headers.host || "localhost";
+  const forwarded = request.headers["x-forwarded-proto"];
+  const rawProto = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  const proto = rawProto?.split(",")[0].trim() === "https" ? "https" : "http";
+  return `${proto}://${host}`;
+}
+
+function googleRedirectUri(request: IncomingMessage): string {
+  return (
+    GOOGLE_REDIRECT_URI || `${appOrigin(request)}/api/auth/google/callback`
+  );
+}
+
+function redirect(
+  response: ServerResponse,
+  location: string,
+  cookies: string[] = [],
+): void {
+  const headers: Record<string, string | string[]> = {
+    Location: location,
+    "Cache-Control": "no-store",
+  };
+  if (cookies.length === 1) {
+    headers["Set-Cookie"] = cookies[0];
+  } else if (cookies.length > 1) {
+    headers["Set-Cookie"] = cookies;
+  }
+  response.writeHead(302, headers);
+  response.end();
+}
+
+function oauthStateCookie(state: string): string {
+  return `${OAUTH_STATE_COOKIE}=${state}; HttpOnly; Path=/api/auth/google; SameSite=Lax; Max-Age=${OAUTH_STATE_TTL_SECONDS}`;
+}
+
+function clearedOauthStateCookie(): string {
+  return `${OAUTH_STATE_COOKIE}=; HttpOnly; Path=/api/auth/google; SameSite=Lax; Max-Age=0`;
+}
+
+function redirectAuthError(
+  request: IncomingMessage,
+  response: ServerResponse,
+  message: string,
+): void {
+  redirect(
+    response,
+    `${appOrigin(request)}/?authError=${encodeURIComponent(message)}`,
+    [clearedOauthStateCookie()],
+  );
+}
+
+function handleGoogleStart(
+  request: IncomingMessage,
+  response: ServerResponse,
+): void {
+  if (!googleConfigured) {
+    redirectAuthError(
+      request,
+      response,
+      "Google sign-in isn't configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env, then restart the app.",
+    );
+    return;
+  }
+
+  const state = randomBytes(24).toString("base64url");
+  const params = new URLSearchParams({
+    client_id: GOOGLE_CLIENT_ID,
+    redirect_uri: googleRedirectUri(request),
+    response_type: "code",
+    scope: "openid email profile",
+    state,
+    access_type: "online",
+    prompt: "select_account",
+  });
+
+  redirect(response, `${GOOGLE_AUTH_URL}?${params.toString()}`, [
+    oauthStateCookie(state),
+  ]);
+}
+
+async function exchangeGoogleCode(
+  code: string,
+  redirectUri: string,
+): Promise<string> {
+  const body = new URLSearchParams({
+    code,
+    client_id: GOOGLE_CLIENT_ID,
+    client_secret: GOOGLE_CLIENT_SECRET,
+    redirect_uri: redirectUri,
+    grant_type: "authorization_code",
+  });
+
+  const response = await fetch(GOOGLE_TOKEN_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    },
+    body: body.toString(),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const payload: unknown = await response.json().catch(() => null);
+
+  if (
+    !response.ok ||
+    !isRecord(payload) ||
+    typeof payload.access_token !== "string"
+  ) {
+    throw new HttpError("Google sign-in could not be completed. Try again.", 400);
+  }
+
+  return payload.access_token;
+}
+
+async function fetchGoogleProfile(accessToken: string): Promise<{
+  sub: string;
+  email: string;
+  avatarUrl: string | null;
+}> {
+  const response = await fetch(GOOGLE_USERINFO_URL, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: "application/json",
+    },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const payload: unknown = await response.json().catch(() => null);
+
+  if (!response.ok || !isRecord(payload)) {
+    throw new HttpError("Google sign-in could not be completed. Try again.", 400);
+  }
+
+  const sub = typeof payload.sub === "string" ? payload.sub : "";
+  const email = normalizeEmail(payload.email);
+  const verified =
+    payload.email_verified === true || payload.email_verified === "true";
+  const avatarUrl =
+    typeof payload.picture === "string" &&
+    payload.picture.startsWith("https://")
+      ? payload.picture.slice(0, 500)
+      : null;
+
+  if (!sub || !isValidEmail(email) || !verified) {
+    throw new HttpError(
+      "Google did not return a verified email address for this account.",
+      400,
+    );
+  }
+
+  return { sub, email, avatarUrl };
+}
+
+async function handleGoogleCallback(
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+): Promise<void> {
+  try {
+    if (!googleConfigured) {
+      throw new HttpError(
+        "Google sign-in isn't configured on this server yet.",
+        400,
+      );
+    }
+
+    const googleError = url.searchParams.get("error");
+    if (googleError) {
+      throw new HttpError(
+        googleError === "access_denied"
+          ? "Google sign-in was cancelled."
+          : "Google sign-in failed. Try again.",
+        400,
+      );
+    }
+
+    const code = url.searchParams.get("code");
+    const state = url.searchParams.get("state") ?? "";
+    const expected =
+      parseCookies(request.headers.cookie)[OAUTH_STATE_COOKIE] ?? "";
+
+    if (!code || !state || !expected || state !== expected) {
+      throw new HttpError(
+        "Google sign-in could not be verified. Try again.",
+        400,
+      );
+    }
+
+    const redirectUri = googleRedirectUri(request);
+    const accessToken = await exchangeGoogleCode(code, redirectUri);
+    const profile = await fetchGoogleProfile(accessToken);
+
+    await runExclusive(async () => {
+      let user = store.users.find(
+        (entry) => entry.googleId === profile.sub,
+      );
+
+      if (!user) {
+        const byEmail = store.users.find(
+          (entry) => entry.email === profile.email,
+        );
+
+        if (byEmail) {
+          if (byEmail.googleId && byEmail.googleId !== profile.sub) {
+            throw new HttpError(
+              "That email is already linked to a different Google account.",
+              409,
+            );
+          }
+          byEmail.googleId = profile.sub;
+          byEmail.avatarUrl = profile.avatarUrl ?? byEmail.avatarUrl ?? null;
+          user = byEmail;
+        } else {
+          const taken = new Set(store.users.map((entry) => entry.username));
+          const created: StoredUser = {
+            id: randomUUID(),
+            username: uniqueUsername(deriveUsername(profile.email), taken),
+            email: profile.email,
+            passwordHash: "",
+            createdAt: Date.now(),
+            theme: "system",
+            googleId: profile.sub,
+            avatarUrl: profile.avatarUrl,
+          };
+
+          store.users.push(created);
+          store.states[created.id] = emptyState();
+
+          // The first account adopts tasks saved before authentication existed.
+          if (store.users.length === 1 && store.legacy) {
+            store.states[created.id] = store.legacy;
+            store.legacy = null;
+          }
+
+          user = created;
+        }
+      } else if (profile.avatarUrl) {
+        user.avatarUrl = profile.avatarUrl;
+      }
+
+      const token = createSession(user.id);
+      await persistStore();
+
+      redirect(response, `${appOrigin(request)}/`, [
+        sessionCookie(token),
+        clearedOauthStateCookie(),
+      ]);
+    });
+  } catch (error: unknown) {
+    if (error instanceof HttpError) {
+      redirectAuthError(request, response, error.message);
+      return;
+    }
+
+    console.error("[tally] Google sign-in failed:", error);
+    redirectAuthError(request, response, "Google sign-in failed. Try again.");
+  }
+}
+
 /* ---------- API routes ---------- */
 
 async function handleApi(
   request: IncomingMessage,
   response: ServerResponse,
   pathname: string,
+  url: URL,
 ): Promise<boolean> {
   if (pathname === "/api/health") {
     sendJson(response, 200, { ok: true });
+    return true;
+  }
+
+  if (pathname === "/api/auth/providers") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response, "GET");
+      return true;
+    }
+
+    sendJson(response, 200, { google: googleConfigured });
+    return true;
+  }
+
+  if (pathname === "/api/auth/google/start") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response, "GET");
+      return true;
+    }
+
+    handleGoogleStart(request, response);
+    return true;
+  }
+
+  if (pathname === "/api/auth/google/callback") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response, "GET");
+      return true;
+    }
+
+    await handleGoogleCallback(request, response, url);
     return true;
   }
 
@@ -2384,7 +2714,7 @@ const server = createServer(
       const pathname = url.pathname;
 
       if (pathname.startsWith("/api/")) {
-        await handleApi(request, response, pathname);
+        await handleApi(request, response, pathname, url);
         return;
       }
 

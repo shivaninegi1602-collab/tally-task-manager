@@ -11,6 +11,7 @@ import HistoryDialog from "./components/HistoryDialog";
 import AuthScreen from "./components/AuthScreen";
 import DeleteSharedDialog from "./components/DeleteSharedDialog";
 import PeopleDialog from "./components/PeopleDialog";
+import ProfileDialog from "./components/ProfileDialog";
 import SharedTasksDialog from "./components/SharedTasksDialog";
 import SpaceDialog from "./components/SpaceDialog";
 import TaskItem from "./components/TaskItem";
@@ -88,6 +89,23 @@ const filterOptions: Array<{ key: Filter; label: string }> = [
   { key: "active", label: "Active" },
   { key: "completed", label: "Done" },
 ];
+
+/** How long a finished task stays visible before it settles into history. */
+const COMPLETION_VISIBLE_MS = 15_000;
+
+function isRecentlyCompleted(task: Task, at: number): boolean {
+  return (
+    task.completed &&
+    task.completedAt !== null &&
+    task.completedAt + COMPLETION_VISIBLE_MS > at
+  );
+}
+
+function completionSecondsLeft(task: Task, at: number): number | null {
+  if (!task.completed || task.completedAt === null) return null;
+  const remaining = task.completedAt + COMPLETION_VISIBLE_MS - at;
+  return remaining > 0 ? Math.ceil(remaining / 1000) : null;
+}
 
 function isTaskOverdue(task: Task): boolean {
   return describeDeadline(task.deadline, task.completed)?.state === "overdue";
@@ -184,6 +202,8 @@ export default function App() {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [inputError, setInputError] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const [announcement, setAnnouncement] = useState("");
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -210,11 +230,26 @@ export default function App() {
       filtered = tasks.filter((task) => !task.completed);
     } else if (filter === "completed") {
       filtered = tasks.filter((task) => task.completed);
+    } else {
+      // Finished tasks stay for 15 seconds, then settle into history.
+      filtered = tasks.filter(
+        (task) => !task.completed || isRecentlyCompleted(task, now),
+      );
     }
 
     // [...filtered] keeps the sort stable without mutating the source array.
     return [...filtered].sort(compareTasksByDeadline);
-  }, [filter, tasks]);
+  }, [filter, tasks, now]);
+
+  const allVisibleCount = useMemo(
+    () =>
+      tasks.filter((task) => !task.completed || isRecentlyCompleted(task, now))
+        .length,
+    [tasks, now],
+  );
+  const hasRecentCompletions = tasks.some((task) =>
+    isRecentlyCompleted(task, now),
+  );
 
   const completedCount = useMemo(
     () => tasks.filter((task) => task.completed).length,
@@ -263,20 +298,25 @@ export default function App() {
               title: "Nothing finished yet",
               text: "Check off a task and it will show up here.",
             }
-          : tasks.length === 0
-            ? activeSpace
-              ? {
-                  title: "An empty shared list",
-                  text: "Add the first task for everyone here.",
-                }
+          : filter === "all" && tasks.length > 0 && activeCount === 0
+            ? {
+                title: "All clear",
+                text: "Finished tasks move to history after 15 seconds.",
+              }
+            : tasks.length === 0
+              ? activeSpace
+                ? {
+                    title: "An empty shared list",
+                    text: "Add the first task for everyone here.",
+                  }
+                : {
+                    title: "A fresh page",
+                    text: "Add your first task above. Small steps count.",
+                  }
               : {
-                  title: "A fresh page",
-                  text: "Add your first task above. Small steps count.",
-                }
-            : {
-                title: "Nothing here",
-                text: "Add a task above to get started.",
-              };
+                  title: "Nothing here",
+                  text: "Add a task above to get started.",
+                };
 
   useEffect(() => {
     applyTheme(theme);
@@ -286,6 +326,31 @@ export default function App() {
     if (theme !== "system") return;
     return watchSystemTheme(() => applyTheme("system"));
   }, [theme]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const message = params.get("authError");
+    if (!message) return;
+
+    setAuthNotice(message);
+    params.delete("authError");
+    const search = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${search ? `?${search}` : ""}${
+        window.location.hash
+      }`,
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!hasRecentCompletions) return;
+
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasRecentCompletions]);
 
   useEffect(() => {
     let cancelled = false;
@@ -564,6 +629,7 @@ export default function App() {
     setSharedRequests({ incoming: [], outgoing: [] });
     setPeopleOpen(false);
     setSharedOpen(false);
+    setProfileOpen(false);
     setSharedDelete(null);
     setAssigneeValue("");
     setShareValue("");
@@ -728,6 +794,7 @@ export default function App() {
     setSharedRequests({ incoming: [], outgoing: [] });
     setPeopleOpen(false);
     setSharedOpen(false);
+    setProfileOpen(false);
     setSharedDelete(null);
     setAssigneeValue("");
     setShareValue("");
@@ -1331,15 +1398,28 @@ export default function App() {
           <div className="header__actions">
             <p className="today">{today}</p>
             <ThemeSwitch value={theme} onChange={handleThemeChange} />
-            <span
-              className="account"
-              title={`Signed in as @${user.username} (${user.email})`}
+            <button
+              className="account account--button"
+              type="button"
+              title={`Your profile — signed in as @${user.username} (${user.email})`}
+              aria-haspopup="dialog"
+              aria-expanded={profileOpen}
+              aria-label={`Open profile for @${user.username}`}
+              onClick={() => setProfileOpen(true)}
             >
               <span className="account__avatar" aria-hidden="true">
-                {user.username.charAt(0).toUpperCase()}
+                {user.avatarUrl ? (
+                  <img
+                    src={user.avatarUrl}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  user.username.charAt(0).toUpperCase()
+                )}
               </span>
               <span className="account__email">@{user.username}</span>
-            </span>
+            </button>
             <button
               className={`history-btn shared-btn${
                 pendingSharedCount > 0 ? " has-pending" : ""
@@ -1719,7 +1799,7 @@ export default function App() {
               {filterOptions.map((option) => {
                 const count =
                   option.key === "all"
-                    ? tasks.length
+                    ? allVisibleCount
                     : option.key === "overdue"
                       ? overdueCount
                       : option.key === "active"
@@ -1759,6 +1839,7 @@ export default function App() {
               <TaskItem
                 key={task.id}
                 task={task}
+                completionSecondsLeft={completionSecondsLeft(task, now)}
                 showAuthors={showAuthors}
                 members={activeSpace?.members}
                 canAssign={showAuthors && isSpaceOwner}
@@ -1810,6 +1891,27 @@ export default function App() {
           </div>
         </div>
       </main>
+
+      {profileOpen && (
+        <ProfileDialog
+          user={user}
+          theme={theme}
+          stats={{
+            open: activeCount,
+            done: completedCount,
+            history: history.length,
+            lists: spaces.length,
+            people: contacts.length,
+          }}
+          signingOut={signingOut}
+          onThemeChange={handleThemeChange}
+          onClose={() => setProfileOpen(false)}
+          onSignOut={() => {
+            setProfileOpen(false);
+            void handleLogout();
+          }}
+        />
+      )}
 
       {historyOpen && (
         <HistoryDialog

@@ -17,6 +17,14 @@ export interface AuthUser {
   username: string;
   email: string;
   theme: ThemePreference;
+  /** Unix timestamp (ms) when the account was created. */
+  createdAt: number;
+  googleConnected: boolean;
+  avatarUrl: string | null;
+}
+
+export interface AuthProviders {
+  google: boolean;
 }
 
 export const THEME_PREFERENCES: readonly ThemePreference[] = [
@@ -130,6 +138,13 @@ function readUser(payload: unknown): AuthUser {
     username: payload.user.username,
     email: payload.user.email,
     theme: isThemePreference(payload.user.theme) ? payload.user.theme : "system",
+    createdAt:
+      typeof payload.user.createdAt === "number" ? payload.user.createdAt : 0,
+    googleConnected: payload.user.googleConnected === true,
+    avatarUrl:
+      typeof payload.user.avatarUrl === "string" && payload.user.avatarUrl
+        ? payload.user.avatarUrl
+        : null,
   };
 }
 
@@ -232,6 +247,11 @@ export async function fetchSession(): Promise<AuthUser | null> {
 
   if (isRecord(payload) && payload.user === null) return null;
   return readUser(payload);
+}
+
+export async function fetchAuthProviders(): Promise<AuthProviders> {
+  const payload = await request("/api/auth/providers");
+  return { google: isRecord(payload) && payload.google === true };
 }
 
 export async function login(
