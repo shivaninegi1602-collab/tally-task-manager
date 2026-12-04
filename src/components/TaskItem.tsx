@@ -193,6 +193,7 @@ export default function TaskItem({
     <li
       className={`task${task.completed ? " is-complete" : ""}`}
       data-id={task.id}
+      data-priority={task.priority ?? undefined}
     >
       <input
         className="task__checkbox"
