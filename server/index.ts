@@ -193,6 +193,7 @@ const MAX_SPACE_MEMBERS = 50;
 const MAX_SPACE_REQUESTS = 30;
 const MAX_CONTACTS = 100;
 const MAX_SHARED_TASK_REQUESTS = 100;
+const MAX_SHARED_TASK_RECIPIENTS = 25;
 const SESSION_COOKIE = "tally_session";
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -897,6 +898,152 @@ function sharedPerson(
     completed,
     completedAt,
   };
+}
+
+function shareTaskId(share: SharedTaskRequestRecord): string {
+  return isRecord(share.task) && typeof share.task.id === "string"
+    ? share.task.id
+    : "";
+}
+
+/** Every request record for the same owner task belongs to one share group. */
+function shareSiblings(
+  share: SharedTaskRequestRecord,
+): SharedTaskRequestRecord[] {
+  const taskId = shareTaskId(share);
+  if (!taskId) return [share];
+  return store.sharedTaskRequests.filter(
+    (entry) => entry.ownerId === share.ownerId && shareTaskId(entry) === taskId,
+  );
+}
+
+/** The newest request for each recipient in a share group. */
+function latestShareByRecipient(
+  shares: SharedTaskRequestRecord[],
+): Map<string, SharedTaskRequestRecord> {
+  const latest = new Map<string, SharedTaskRequestRecord>();
+  for (const entry of [...shares].sort((a, b) => a.createdAt - b.createdAt)) {
+    latest.set(entry.recipientId, entry);
+  }
+  return latest;
+}
+
+function shareStatus(
+  shares: SharedTaskRequestRecord[],
+): "pending" | "active" | "declined" {
+  const records = [...latestShareByRecipient(shares).values()];
+  if (records.some((entry) => entry.status === "accepted")) return "active";
+  if (records.some((entry) => entry.status === "pending")) return "pending";
+  return "declined";
+}
+
+function completionFor(
+  userId: string,
+  taskId: string,
+): { completed: boolean; completedAt: number | null } {
+  const task = findStateTask(store.states[userId], taskId);
+  return {
+    completed: task?.completed === true,
+    completedAt: finiteNumber(task?.completedAt),
+  };
+}
+
+/**
+ * Rebuilds the `shared` block on every copy in a share group so each person
+ * sees the same recipients, acceptance state, and completion state.
+ */
+function rebuildSharedCopies(share: SharedTaskRequestRecord): void {
+  const taskId = shareTaskId(share);
+  if (!taskId) return;
+
+  const shares = shareSiblings(share);
+  const owner = store.users.find((user) => user.id === share.ownerId);
+  if (!owner) return;
+
+  const latest = latestShareByRecipient(shares);
+  const recipients = [...latest.keys()]
+    .map((id) => store.users.find((user) => user.id === id) ?? null)
+    .filter((user): user is StoredUser => user !== null);
+  const primary = shares[0]?.id ?? share.id;
+  const requestIds = shares.map((entry) => entry.id);
+  const status = shareStatus(shares);
+  const ownerPresent = findStateTask(store.states[owner.id], taskId) !== null;
+  const ownerDone = ownerPresent
+    ? completionFor(owner.id, taskId)
+    : { completed: false, completedAt: null as number | null };
+
+  const viewers: {
+    user: StoredUser;
+    role: "owner" | "recipient";
+    requestId: string;
+  }[] = [
+    { user: owner, role: "owner", requestId: primary },
+    ...recipients.map((recipient) => ({
+      user: recipient,
+      role: "recipient" as const,
+      requestId: latest.get(recipient.id)?.id ?? primary,
+    })),
+  ];
+
+  for (const viewer of viewers) {
+    const state = store.states[viewer.user.id];
+    if (!state) continue;
+    const task = findStateTask(state, taskId);
+    if (!task) continue;
+
+    const people = viewers
+      .filter((person) => person.user.id !== viewer.user.id)
+      .map((person) => {
+        if (person.role === "owner") {
+          return sharedPerson(
+            owner,
+            ownerPresent,
+            ownerDone.completed,
+            ownerDone.completedAt,
+            !ownerPresent,
+          );
+        }
+
+        const record = latest.get(person.user.id);
+        const done = completionFor(person.user.id, taskId);
+        return sharedPerson(
+          person.user,
+          record?.status === "accepted",
+          done.completed,
+          done.completedAt,
+          record?.status === "declined",
+        );
+      });
+
+    task.shared = {
+      requestId: viewer.requestId,
+      requestIds,
+      ownerId: owner.id,
+      ownerName: owner.username,
+      role: viewer.role,
+      status,
+      people,
+    };
+  }
+}
+
+/**
+ * Recomputes the `shared` block on every copy for the share groups a person
+ * belongs to. A client can save stale shared metadata (for example, an owner
+ * whose browser has not refreshed since someone accepted), so the server
+ * treats its own share records as the source of truth on every save.
+ */
+function rebuildSharesForUser(userId: string): void {
+  const seen = new Set<string>();
+  for (const share of store.sharedTaskRequests) {
+    if (share.ownerId !== userId && share.recipientId !== userId) continue;
+    const taskId = shareTaskId(share);
+    if (!taskId) continue;
+    const key = `${share.ownerId}::${taskId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rebuildSharedCopies(share);
+  }
 }
 
 function finiteNumber(value: unknown): number | null {
@@ -1780,7 +1927,10 @@ async function handleApi(
             (entry): entry is PublicSharedTaskRequest => entry !== null,
           );
         const outgoing = store.sharedTaskRequests
-          .filter((entry) => entry.ownerId === user.id)
+          .filter(
+            (entry) =>
+              entry.ownerId === user.id && entry.status !== "declined",
+          )
           .sort((a, b) => b.createdAt - a.createdAt)
           .map(toPublic)
           .filter(
@@ -1793,31 +1943,93 @@ async function handleApi(
 
       if (request.method === "POST") {
         const payload = await readJsonBody(request);
-        const target = findUserByIdentifier(
-          payload.identifier ?? payload.username ?? payload.email,
-        );
+        const rawIdentifiers = Array.isArray(payload.identifiers)
+          ? payload.identifiers
+          : [payload.identifier ?? payload.username ?? payload.email];
+        const identifiers: string[] = [];
+        for (const value of rawIdentifiers) {
+          const normalized = normalizeIdentifier(value);
+          if (normalized && !identifiers.includes(normalized)) {
+            identifiers.push(normalized);
+          }
+        }
         const task = normalizeSharedTask(payload.task);
 
-        if (target && target.id === user.id) {
+        if (!task) {
+          sendJson(response, 400, {
+            error: "That task could not be shared.",
+          });
+          return true;
+        }
+        if (identifiers.length === 0) {
+          sendJson(response, 400, {
+            error: "Choose at least one person to share this task with.",
+          });
+          return true;
+        }
+        if (identifiers.length > MAX_SHARED_TASK_RECIPIENTS) {
+          sendJson(response, 400, {
+            error: `You can share a task with up to ${MAX_SHARED_TASK_RECIPIENTS} people at once.`,
+          });
+          return true;
+        }
+
+        if (
+          identifiers.some(
+            (identifier) => findUserByIdentifier(identifier)?.id === user.id,
+          )
+        ) {
           sendJson(response, 400, {
             error: "Add the task to your own list without sharing it with yourself.",
           });
           return true;
         }
-        if (!target) {
-          const value = normalizeIdentifier(
-            payload.identifier ?? payload.username ?? payload.email,
-          );
+
+        const missing = identifiers.filter(
+          (identifier) => findUserByIdentifier(identifier) === null,
+        );
+        if (missing.length > 0) {
           sendJson(response, 404, {
-            error: value
-              ? `No account matches “${value}”. Ask them to create a Tally account first.`
-              : "Choose someone to share this task with.",
+            error:
+              missing.length === 1
+                ? `No account matches “${missing[0]}”. Ask them to create a Tally account first.`
+                : `No accounts match ${missing.map((value) => `“${value}”`).join(", ")}. Ask them to create a Tally account first.`,
           });
           return true;
         }
-        if (!task) {
-          sendJson(response, 400, {
-            error: "That task could not be shared.",
+
+        const targets: StoredUser[] = [];
+        for (const identifier of identifiers) {
+          const target = findUserByIdentifier(identifier);
+          if (target && !targets.some((entry) => entry.id === target.id)) {
+            targets.push(target);
+          }
+        }
+
+        const taskId = String(task.id);
+        const duplicates = store.sharedTaskRequests
+          .filter(
+            (entry) =>
+              entry.ownerId === user.id &&
+              entry.status !== "declined" &&
+              entry.recipientId !== user.id &&
+              shareTaskId(entry) === taskId &&
+              targets.some((target) => target.id === entry.recipientId),
+          )
+          .map((entry) => {
+            const target = targets.find(
+              (candidate) => candidate.id === entry.recipientId,
+            );
+            return target ? `@${target.username}` : "";
+          })
+          .filter(Boolean);
+
+        if (duplicates.length > 0) {
+          sendJson(response, 409, {
+            error:
+              duplicates.length === 1
+                ? `${duplicates[0]} already has this task.`
+                : `${duplicates.join(", ")} already have this task.`,
           });
           return true;
         }
@@ -1825,22 +2037,7 @@ async function handleApi(
         const ownedRequests = store.sharedTaskRequests.filter(
           (entry) => entry.ownerId === user.id,
         ).length;
-        const duplicate = store.sharedTaskRequests.some(
-          (entry) =>
-            entry.ownerId === user.id &&
-            entry.recipientId === target.id &&
-            entry.status === "pending" &&
-            isRecord(entry.task) &&
-            entry.task.id === task.id,
-        );
-
-        if (duplicate) {
-          sendJson(response, 409, {
-            error: `@${target.username} already has a request waiting for this task.`,
-          });
-          return true;
-        }
-        if (ownedRequests >= MAX_SHARED_TASK_REQUESTS) {
+        if (ownedRequests + targets.length > MAX_SHARED_TASK_REQUESTS) {
           sendJson(response, 400, {
             error: `You can have up to ${MAX_SHARED_TASK_REQUESTS} shared task requests.`,
           });
@@ -1848,42 +2045,43 @@ async function handleApi(
         }
 
         const result = await runExclusive(async () => {
-          const share: SharedTaskRequestRecord = {
-            id: randomUUID(),
-            ownerId: user.id,
-            recipientId: target.id,
-            status: "pending",
-            task,
-            createdAt: Date.now(),
-          };
-          store.sharedTaskRequests.push(share);
+          const createdAt = Date.now();
+          const created: SharedTaskRequestRecord[] = [];
+
+          for (const target of targets) {
+            const share: SharedTaskRequestRecord = {
+              id: randomUUID(),
+              ownerId: user.id,
+              recipientId: target.id,
+              status: "pending",
+              task: { ...task },
+              createdAt,
+            };
+            store.sharedTaskRequests.push(share);
+            created.push(share);
+
+            if (payload.saveContact !== false) {
+              addContactRecord(user.id, target.id);
+            }
+          }
 
           const state = store.states[user.id] ?? emptyState();
           store.states[user.id] = state;
-          const shared = {
-            requestId: share.id,
-            ownerId: user.id,
-            ownerName: user.username,
-            role: "owner",
-            status: "pending",
-            people: [sharedPerson(target, false)],
-          };
-          const existing = findStateTask(state, String(task.id));
-          if (existing) {
-            Object.assign(existing, task, { shared });
-          } else {
-            state.tasks.push({ ...task, shared });
+          if (!findStateTask(state, taskId)) {
+            state.tasks.push({ ...task });
           }
 
-          if (payload.saveContact !== false) {
-            addContactRecord(user.id, target.id);
-          }
+          if (created[0]) rebuildSharedCopies(created[0]);
 
           await persistStore();
-          return publicSharedTaskRequest(share);
+          return created
+            .map((entry) => publicSharedTaskRequest(entry))
+            .filter(
+              (entry): entry is PublicSharedTaskRequest => entry !== null,
+            );
         });
 
-        sendJson(response, 200, { request: result });
+        sendJson(response, 200, { requests: result, request: result[0] ?? null });
         return true;
       }
 
@@ -1940,29 +2138,13 @@ async function handleApi(
       }
 
       const result = await runExclusive(async () => {
-        const taskId = String((share.task as Record<string, unknown>).id ?? "");
+        const taskId = shareTaskId(share);
         const ownerState = store.states[owner.id] ?? emptyState();
         store.states[owner.id] = ownerState;
-        const ownerTask = findStateTask(ownerState, taskId);
-        const ownerCompleted = ownerTask?.completed === true;
-        const ownerCompletedAt = finiteNumber(ownerTask?.completedAt);
-
-        const ownerShared = {
-          requestId: share.id,
-          ownerId: owner.id,
-          ownerName: owner.username,
-          role: "owner",
-          status: "active",
-          people: [
-            sharedPerson(recipient, true, false, null),
-          ],
-        };
-        if (ownerTask) {
-          ownerTask.shared = ownerShared;
-        } else {
+        if (!findStateTask(ownerState, taskId)) {
           const fallback = normalizeSharedTask(share.task);
           if (fallback) {
-            ownerState.tasks.push({ ...fallback, shared: ownerShared });
+            ownerState.tasks.push(fallback);
           }
         }
 
@@ -1972,25 +2154,11 @@ async function handleApi(
           id: taskId,
           text: "Shared task",
         };
-        recipientTask.shared = {
-          requestId: share.id,
-          ownerId: owner.id,
-          ownerName: owner.username,
-          role: "recipient",
-          status: "active",
-          people: [
-            sharedPerson(
-              owner,
-              true,
-              ownerCompleted,
-              ownerCompleted ? ownerCompletedAt : null,
-            ),
-          ],
-        };
         // Each person starts with their own unchecked copy.
         recipientTask.completed = false;
         recipientTask.completedAt = null;
         recipientTask.progress = 0;
+        recipientTask.shared = null;
 
         const existing = findStateTask(recipientState, taskId);
         if (existing) {
@@ -2001,6 +2169,7 @@ async function handleApi(
 
         share.status = "accepted";
         addContactRecord(recipient.id, owner.id);
+        rebuildSharedCopies(share);
         await persistStore();
         return publicSharedTaskRequest(share);
       });
@@ -2029,19 +2198,7 @@ async function handleApi(
 
       await runExclusive(async () => {
         share.status = "declined";
-        const taskId = String((share.task as Record<string, unknown>).id ?? "");
-        const ownerTask = findStateTask(store.states[owner.id], taskId);
-        if (ownerTask && isRecord(ownerTask.shared)) {
-          const shared = ownerTask.shared;
-          const people = Array.isArray(shared.people) ? shared.people : [];
-          shared.people = people.map((person) =>
-            isRecord(person) && person.id === recipient.id
-              ? sharedPerson(recipient, false, false, null, true)
-              : person,
-          );
-          shared.status = "declined";
-          ownerTask.shared = shared;
-        }
+        rebuildSharedCopies(share);
         await persistStore();
       });
 
@@ -2073,54 +2230,19 @@ async function handleApi(
         : null;
 
       const result = await runExclusive(async () => {
-        const taskId = String((share.task as Record<string, unknown>).id ?? "");
-        for (const userId of [owner.id, recipient.id]) {
-          const state = store.states[userId] ?? emptyState();
-          store.states[userId] = state;
-          const task = findStateTask(state, taskId);
-          if (!task) continue;
-
-          if (userId === user.id) {
-            task.completed = completed;
-            task.completedAt = completedAt;
-            task.progress = completed ? 100 : 0;
-          }
-
-          const shared = isRecord(task.shared) ? task.shared : {};
-          if (typeof shared.requestId !== "string") {
-            shared.requestId = share.id;
-          }
-          const people = Array.isArray(shared.people) ? shared.people : [];
-          const found = people.some(
-            (person) => isRecord(person) && person.id === user.id,
-          );
-          shared.people = found
-            ? people.map((person) =>
-                isRecord(person) && person.id === user.id
-                  ? sharedPerson(
-                      user,
-                      person.accepted === true,
-                      completed,
-                      completedAt,
-                      person.declined === true,
-                    )
-                  : person,
-              )
-            : [
-                ...people,
-                sharedPerson(
-                  user,
-                  true,
-                  completed,
-                  completedAt,
-                ),
-              ];
-          shared.status = "active";
-          task.shared = shared;
+        const taskId = shareTaskId(share);
+        const state = store.states[user.id] ?? emptyState();
+        store.states[user.id] = state;
+        const task = findStateTask(state, taskId);
+        if (task) {
+          task.completed = completed;
+          task.completedAt = completedAt;
+          task.progress = completed ? 100 : 0;
         }
 
+        rebuildSharedCopies(share);
         await persistStore();
-        return findStateTask(store.states[user.id], taskId)?.shared ?? null;
+        return findStateTask(state, taskId)?.shared ?? null;
       });
 
       sendJson(response, 200, { shared: result });
@@ -2148,11 +2270,29 @@ async function handleApi(
       }
 
       const result = await runExclusive(async () => {
-        const taskId = String((share.task as Record<string, unknown>).id ?? "");
+        const taskId = shareTaskId(share);
+        const siblings = shareSiblings(share);
         const ownTask = findStateTask(store.states[user.id], taskId);
 
         if (scope === "both") {
-          for (const currentUser of [owner, recipient]) {
+          const targets = [owner, ...siblings.flatMap((entry) => {
+            if (entry.status !== "accepted") return [];
+            const member = store.users.find(
+              (candidate) => candidate.id === entry.recipientId,
+            );
+            return member ? [member] : [];
+          })];
+          if (!targets.some((target) => target.id === user.id)) {
+            targets.push(user);
+          }
+          for (const entry of siblings) {
+            if (isRecord(entry.task)) Object.assign(entry.task, details);
+          }
+
+          const seen = new Set<string>();
+          for (const currentUser of targets) {
+            if (seen.has(currentUser.id)) continue;
+            seen.add(currentUser.id);
             const state = store.states[currentUser.id] ?? emptyState();
             store.states[currentUser.id] = state;
             const task = findStateTask(state, taskId);
@@ -2164,11 +2304,9 @@ async function handleApi(
               `Updated the shared details (${details.text})`,
             );
           }
-          if (isRecord(share.task)) {
-            Object.assign(share.task, details);
-          }
         }
 
+        rebuildSharedCopies(share);
         await persistStore();
         return findStateTask(store.states[user.id], taskId)?.shared ?? ownTask?.shared ?? null;
       });
@@ -2182,16 +2320,19 @@ async function handleApi(
       const scope: "mine" | "all" = payload.scope === "all" ? "all" : "mine";
 
       const result = await runExclusive(async () => {
-        const taskId = String((share.task as Record<string, unknown>).id ?? "");
+        const taskId = shareTaskId(share);
+        const siblings = shareSiblings(share);
         let removed: "all" | "mine" = "mine";
 
-        if (user.id === share.ownerId) {
+        if (user.id === owner.id) {
           if (scope === "all") {
             removed = "all";
+            const removeIds = new Set(siblings.map((entry) => entry.id));
             store.sharedTaskRequests = store.sharedTaskRequests.filter(
-              (entry) => entry.id !== share.id,
+              (entry) => !removeIds.has(entry.id),
             );
-            for (const userId of [owner.id, recipient.id]) {
+            const participants = [owner.id, ...siblings.map((entry) => entry.recipientId)];
+            for (const userId of participants) {
               const state = store.states[userId];
               if (!state) continue;
               state.tasks = state.tasks.filter(
@@ -2199,25 +2340,18 @@ async function handleApi(
               );
             }
           } else {
+            // The owner leaves, which ends the share for everyone but keeps
+            // each recipient's standalone copy.
             const state = store.states[owner.id];
             if (state) {
               state.tasks = state.tasks.filter(
                 (task) => !isRecord(task) || task.id !== taskId,
               );
             }
-            const recipientTask = findStateTask(store.states[recipient.id], taskId);
-            if (recipientTask && isRecord(recipientTask.shared)) {
-              const shared = recipientTask.shared;
-              const people = Array.isArray(shared.people) ? shared.people : [];
-              shared.people = people.map((person) =>
-                isRecord(person) && person.id === owner.id
-                  ? sharedPerson(owner, true, false, null, true)
-                  : person,
-              );
-              shared.status = "declined";
-              recipientTask.shared = shared;
+            for (const entry of siblings) {
+              entry.status = "declined";
             }
-            share.status = "declined";
+            if (siblings[0]) rebuildSharedCopies(siblings[0]);
           }
         } else {
           const state = store.states[user.id];
@@ -2226,19 +2360,9 @@ async function handleApi(
               (task) => !isRecord(task) || task.id !== taskId,
             );
           }
-          const ownerTask = findStateTask(store.states[owner.id], taskId);
-          if (ownerTask && isRecord(ownerTask.shared)) {
-            const shared = ownerTask.shared;
-            const people = Array.isArray(shared.people) ? shared.people : [];
-            shared.people = people.map((person) =>
-              isRecord(person) && person.id === user.id
-                ? sharedPerson(user, false, false, null, true)
-                : person,
-            );
-            shared.status = "declined";
-            ownerTask.shared = shared;
-          }
-          share.status = "declined";
+          const mine = latestShareByRecipient(siblings).get(user.id) ?? share;
+          mine.status = "declined";
+          rebuildSharedCopies(mine);
         }
 
         await persistStore();
@@ -2631,6 +2755,7 @@ async function handleApi(
 
       await runExclusive(async () => {
         store.states[user.id] = data;
+        rebuildSharesForUser(user.id);
         await persistStore();
       });
 

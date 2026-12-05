@@ -71,7 +71,7 @@ export interface SharedTaskRequest {
 }
 
 export interface CreateSharedTaskInput {
-  identifier: string;
+  identifiers: string[];
   task: Task;
   saveContact: boolean;
 }
@@ -463,7 +463,7 @@ export async function fetchSharedTasks(): Promise<{
 
 export async function createSharedTask(
   input: CreateSharedTaskInput,
-): Promise<SharedTaskRequest> {
+): Promise<SharedTaskRequest[]> {
   const payload = await request("/api/shared-tasks", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -473,8 +473,13 @@ export async function createSharedTask(
   if (!isRecord(payload)) {
     throw new ApiError("The server returned an unexpected shared task.", 500);
   }
-  const created = readSharedTaskRequest(payload.request);
-  if (!created) {
+  const list = Array.isArray(payload.requests)
+    ? payload.requests
+    : [payload.request];
+  const created = list
+    .map(readSharedTaskRequest)
+    .filter((entry): entry is SharedTaskRequest => entry !== null);
+  if (created.length === 0) {
     throw new ApiError("The server returned an unexpected shared task.", 500);
   }
   return created;

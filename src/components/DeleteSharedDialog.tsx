@@ -4,15 +4,25 @@ import { CloseIcon, TrashIcon } from "./Icons";
 
 interface DeleteSharedDialogProps {
   taskText: string;
-  otherName: string;
+  otherNames: string[];
   canRemoveBoth: boolean;
   onClose: () => void;
   onConfirm: (scope: SharedDeleteScope) => Promise<boolean>;
 }
 
+function describePeople(names: string[]): string {
+  const mentioned = names.filter(Boolean).map((name) => `@${name}`);
+  if (mentioned.length === 0) return "the other person";
+  if (mentioned.length === 1) return mentioned[0];
+  if (mentioned.length === 2) return `${mentioned[0]} and ${mentioned[1]}`;
+  return `${mentioned.slice(0, -1).join(", ")}, and ${
+    mentioned[mentioned.length - 1]
+  }`;
+}
+
 export default function DeleteSharedDialog({
   taskText,
-  otherName,
+  otherNames,
   canRemoveBoth,
   onClose,
   onConfirm,
@@ -76,8 +86,8 @@ export default function DeleteSharedDialog({
             <p className="eyebrow">Shared task</p>
             <h2 id="deleteSharedTitle">Remove this task?</h2>
             <p className="history-panel__subtitle" id="deleteSharedText">
-              “{taskText}” is shared with @{otherName}. Choose what should be
-              removed.
+              “{taskText}” is shared with {describePeople(otherNames)}. Choose
+              what should be removed.
             </p>
           </div>
           <button
@@ -108,8 +118,10 @@ export default function DeleteSharedDialog({
               <span className="delete-shared__option-copy">
                 <strong>Only my list</strong>
                 <small>
-                  Your copy is removed and the share ends. @{otherName} keeps
-                  their own copy.
+                  Your copy is removed and the share ends.{" "}
+                  {describePeople(otherNames)}{" "}
+                  {otherNames.length === 1 ? "keeps" : "keep"} their own
+                  {otherNames.length === 1 ? " copy" : " copies"}.
                 </small>
               </span>
             </label>
@@ -127,9 +139,13 @@ export default function DeleteSharedDialog({
                   disabled={busy}
                 />
                 <span className="delete-shared__option-copy">
-                  <strong>Both people&apos;s lists</strong>
+                  <strong>
+                    {otherNames.length > 1
+                      ? "Everyone's lists"
+                      : "Both people's lists"}
+                  </strong>
                   <small>
-                    The task is removed for both of you and the share ends. This
+                    The task is removed for everyone and the share ends. This
                     cannot be undone.
                   </small>
                 </span>

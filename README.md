@@ -2,7 +2,7 @@
 
 A calm task manager built with **React, TypeScript, and Vite**. Add tasks with descriptions, deadlines, priorities, and timed progress notes; keep a completion history that shows late finishes. Data is stored in a local JSON file through a small Node backend, so it survives closing the app or the browser.
 
-Tally has username/password accounts with an email on file, and can also sign you in with **Google**. Every account gets its own private tasks and history. **Shared lists** are for team work: everyone in one sees the same tasks, progress steps, and completion history, and a dedicated **Teams** section keeps them separate from your own tasks. For one-to-one errands that shouldn't become team work, you can also share a personal task directly with another Tally account. Each person gets their own copy in **My tasks**, with their own checkbox.
+Tally has username/password accounts with an email on file, and can also sign you in with **Google**. Every account gets its own private tasks and history. **Shared lists** are for team work: everyone in one sees the same tasks, progress steps, and completion history, and a dedicated **Teams** section keeps them separate from your own tasks. For one-to-one errands that shouldn't become team work, you can also share a personal task directly with one or more Tally accounts. Each person gets their own copy in **My tasks**, with their own checkbox.
 
 Click your account pill in the header to open **Profile**, which shows your username, email, sign-in method, member-since date, activity counts, and a theme switch. When you finish a task, its history entry is saved immediately and the card stays on screen for 15 seconds with a countdown before it settles into **History**.
 
@@ -46,7 +46,7 @@ npm run preview    # Preview the production build (run the API separately)
 - Task rows show who added them, who they are assigned to, and who wrote each progress step or completion
 - List owners can add and remove people, approve or reject join requests, assign tasks, and delete the list
 - Members can suggest new people by username or email; the owner approves each request, and the requester can cancel it
-- Share a personal task one-to-one with any Tally account by username or email, or pick from **Saved people**
+- Share a personal task with one or several Tally accounts at once by username or email, or pick from **Saved people**
 - Invited people must accept before the task appears in their personal todo list
 - Both people complete their own copy independently; a badge shows whether the other person has finished without changing your checkbox
 - When editing a personal shared task, choose **Only my list** (the default) or **Both people's lists**; completion always stays separate
@@ -80,7 +80,7 @@ Tally is split into focused sections instead of one crowded home screen. On desk
 - **Tasks** — the working list with the composer, details, filters, and task rows. Switch between **My tasks** and shared lists from the header.
 - **History** — every completion for the current list, with full snapshots and progress timelines.
 - **Teams** — shared list cards with members, pending requests, open-tasks, and manage actions.
-- **People** — saved people plus the personal tasks you share one-to-one.
+- **People** — saved people plus the personal tasks you share with them.
 
 ## Shared lists
 
@@ -95,16 +95,17 @@ Tally is split into focused sections instead of one crowded home screen. On desk
 
 ## Personal shared tasks
 
-Personal shared tasks are deliberately separate from shared lists. They are for things you and one other person each need to do (for example, picking something up), not for work owned by a team.
+Personal shared tasks are deliberately separate from shared lists. They are for things you and a few other people each need to do (for example, picking something up), not for work owned by a team. One task can be shared with several people at once, and each person still gets an independent copy.
 
-- In **My tasks**, expand **Details** and enter a username or email in **Share with**. Saved people appear in the field's suggestions.
-- The task appears in your list immediately with **Waiting for @person to accept**. The other person sees it only after accepting from the **People** section; until then they have no task and no badge.
-- Sharing saves the recipient to **Saved people** by default. Uncheck **Save to people** if you don't want that. Accepting also saves the sender to the recipient's people.
+- In **My tasks**, expand **Details** and enter a username or email in **Share with**. Press **Enter** or a comma to turn each name into a chip, then add the next person. Saved people appear in the field's suggestions and as one-click **Recent** shortcuts. Remove a chip with its × or Backspace.
+- The task appears in your list immediately with **Waiting for @person and @person to accept**. Each person sees the task only after accepting from the **People** section; until then they have no task and no badge.
+- Sharing saves every recipient to **Saved people** by default. Uncheck **Save to people** if you don't want that. Accepting also saves the sender to the recipient's people.
 - **Saved people** in the **People** section manages shortcuts for usernames and emails. You can still share with an account you haven't saved.
-- Each person's checkbox, progress, and completion history are independent. The shared badge says whether the other person still has their copy to do, has finished it, or declined/removed it.
-- Editing offers **Only my list** and **Both people's lists**. The default is **Only my list**, so changing a detail never silently changes someone else's task. Choosing both applies the title, description, deadline, and priority to both copies; completion is never copied.
-- Deleting asks what to remove first. The sender can choose **Only my list** (the default), which removes their copy and ends the share while the other person keeps their own copy as an independent task, or **Both people's lists**, which removes both copies and the share entirely. The recipient can only remove their own copy; that does not delete the sender's task.
-- The sender can also end the whole share from **Shared tasks → You shared**, with the same choice before anything is removed.
+- Each person's checkbox, progress, and completion history are independent. The shared badge lists who still has their copy to do, who has finished it, and who declined or removed it.
+- Editing offers **Only my list** and **Everyone's lists** (shown as **Both people's lists** when there is only one other person). The default is **Only my list**, so changing a detail never silently changes someone else's task. Choosing everyone applies the title, description, deadline, and priority to the owner and every accepted recipient; completion is never copied.
+- Deleting asks what to remove first. The sender can choose **Only my list** (the default), which removes their copy and ends the share while each recipient keeps their own copy as an independent task, or **Everyone's lists**, which removes every copy and the share entirely. A recipient can only remove their own copy; that does not delete anyone else's task.
+- The sender can also end the whole share from **Shared tasks → You shared**, where tasks shared with several people appear as one grouped row, with the same choice before anything is removed.
+- Shared status refreshes on its own every few seconds and whenever the window regains focus, so acceptance and completion appear without a manual reload. Saving your tasks also lets the server rebuild the authoritative acceptance state, so an out-of-date tab can't undo someone else's acceptance.
 - If the API server doesn't support personal sharing yet (for example, it wasn't restarted after upgrading), a warning appears above your tasks: **Sharing isn't available on this server yet. Restart `npm run dev`, then refresh this page.** Ordinary tasks and shared lists keep working.
 
 ## Project structure
@@ -117,7 +118,7 @@ src/
   components/
     AuthScreen.tsx           Username/email sign-in and registration form
     DashboardView.tsx        Overview page with stats, deadlines, recent finishes, and team summary
-    DeleteSharedDialog.tsx   Confirmation for removing one or both copies of a shared task
+    DeleteSharedDialog.tsx   Confirmation for removing one or everyone's copies of a shared task
     HistoryDialog.tsx        History page or dialog with full task snapshots and step timelines
     Icons.tsx                Shared SVG icons
     PageHeader.tsx           Section title, list switcher, and page-level actions
@@ -178,9 +179,9 @@ How it behaves:
 - The profile API returns the account's `createdAt`, whether Google is connected, and the avatar URL
 - Personal tasks and history live in `states[userId]`, so personal data is fully isolated
 - Shared lists live in `spaces` (with pending `requests`), and their tasks/history live in `spaceStates[spaceId]`
-- Saved people live in `contacts`; one-to-one personal shares live in `sharedTaskRequests` and carry an immutable task id used to keep both copies in sync
+- Saved people live in `contacts`; personal shares live in `sharedTaskRequests`, with one record per recipient and an immutable task id that groups them so every copy in a share stays in sync
 - Tasks keep an optional `priority` (`low`, `medium`, `high`, `urgent`, or `null`), a chronological `activity` log (created, progress, note, assigned, edited, completed, reopened), and their current assignee
-- A personal shared task adds a `shared` block with the request id, each person's acceptance/completion state, and whether the local copy is the owner's or recipient's
+- A personal shared task adds a `shared` block with the viewer's own `requestId`, every grouped `requestIds`, each person's acceptance/completion state, and whether the local copy is the owner's or recipient's
 - Each history entry stores a full task snapshot, including its priority, and a copy of the activity timeline at the moment it was completed
 
 ## Storage
@@ -201,11 +202,11 @@ How it behaves:
   - `GET /api/contacts`, `POST /api/contacts` with `{ identifier }`
   - `DELETE /api/contacts/:userId`
 - Personal shared task API:
-  - `GET /api/shared-tasks`, `POST /api/shared-tasks` with `{ identifier, task, saveContact }`
+  - `GET /api/shared-tasks`, `POST /api/shared-tasks` with `{ identifiers, task, saveContact }` — one request record is created per recipient and the response returns `{ requests, request }` (the grouped list plus the first request)
   - `POST /api/shared-tasks/:id/accept`, `POST /api/shared-tasks/:id/decline`
   - `PUT /api/shared-tasks/:id/completion` with `{ completed, completedAt }`
-  - `PUT /api/shared-tasks/:id/details` with `{ details, scope: "mine" | "both" }`
-  - `DELETE /api/shared-tasks/:id` with `{ scope: "mine" | "all" }` (owner only; recipients always remove just their copy)
+  - `PUT /api/shared-tasks/:id/details` with `{ details, scope: "mine" | "both" }` (`both` updates the owner and every accepted recipient)
+  - `DELETE /api/shared-tasks/:id` with `{ scope: "mine" | "all" }` (owner only; recipients always remove just their copy). Records that share an `ownerId` and task id form one group, so `all` removes every sibling and its participant copy.
 - Personal data API: `GET /api/state` and `PUT /api/state`
 - Old browser data (`tally.tasks.v1` and `tally.history.v1`) is imported automatically once into an empty personal account, then removed from `localStorage`
 - A pre-account `data/tally.json` (`{ tasks, history }`) is kept as `legacy` and adopted by the first account that registers

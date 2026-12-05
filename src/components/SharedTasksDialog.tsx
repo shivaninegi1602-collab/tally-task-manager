@@ -22,6 +22,47 @@ interface SharedTasksDialogProps {
   inline?: boolean;
 }
 
+interface OutgoingGroup {
+  key: string;
+  taskText: string;
+  requests: SharedTaskRequest[];
+  createdAt: number;
+}
+
+function groupOutgoing(requests: SharedTaskRequest[]): OutgoingGroup[] {
+  const groups = new Map<string, OutgoingGroup>();
+  for (const request of requests) {
+    const key = request.task.id || request.id;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.requests.push(request);
+      existing.createdAt = Math.max(existing.createdAt, request.createdAt);
+    } else {
+      groups.set(key, {
+        key,
+        taskText: request.task.text,
+        requests: [request],
+        createdAt: request.createdAt,
+      });
+    }
+  }
+  return [...groups.values()].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+function statusOf(requests: SharedTaskRequest[]): "pending" | "active" | "declined" {
+  if (requests.some((request) => request.status === "accepted")) return "active";
+  if (requests.some((request) => request.status === "pending")) return "pending";
+  return "declined";
+}
+
+function mentionPeople(requests: SharedTaskRequest[]): string {
+  const names = requests.map((request) => `@${request.recipient.username}`);
+  if (names.length === 0) return "";
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
+}
+
 export default function SharedTasksDialog({
   incoming,
   outgoing,
@@ -37,6 +78,7 @@ export default function SharedTasksDialog({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const outgoingGroups = groupOutgoing(outgoing);
 
   useEffect(() => {
     if (inline) return;
@@ -166,6 +208,61 @@ export default function SharedTasksDialog({
     );
   }
 
+  function renderOutgoingGroup(group: OutgoingGroup) {
+    const date = new Date(group.createdAt);
+    const validDate = !Number.isNaN(date.getTime());
+    const status = statusOf(group.requests);
+    const pending = group.requests.filter(
+      (request) => request.status === "pending",
+    );
+    const accepted = group.requests.filter(
+      (request) => request.status === "accepted",
+    );
+
+    let statusLabel = "Shared and active";
+    if (status === "pending") {
+      statusLabel = "Waiting to accept";
+    } else if (status === "declined") {
+      statusLabel = "Declined";
+    } else if (pending.length > 0) {
+      statusLabel = `Active · waiting for ${pending.length}`;
+    }
+
+    return (
+      <li className="shared-request" key={group.key}>
+        <span className="shared-request__avatar" aria-hidden="true">
+          {group.taskText.charAt(0).toUpperCase()}
+        </span>
+        <div className="shared-request__body">
+          <p className="shared-request__task">{group.taskText}</p>
+          <p className="shared-request__meta">
+            Shared with <strong>{mentionPeople(group.requests)}</strong>
+            {validDate ? ` · ${formatHistoryDate(date)}` : ""}
+          </p>
+          <span className={`shared-request__status is-${status}`}>
+            {statusLabel}
+            {accepted.length > 0 && pending.length > 0
+              ? ` · ${accepted.length} accepted`
+              : ""}
+          </span>
+        </div>
+        <button
+          className="shared-request__icon-btn"
+          type="button"
+          onClick={() => {
+            const first = group.requests[0];
+            if (first) void runAction(first, "delete");
+          }}
+          disabled={busyId !== null}
+          aria-label={`Remove “${group.taskText}” from sharing`}
+          title="Remove shared task"
+        >
+          <TrashIcon />
+        </button>
+      </li>
+    );
+  }
+
   const content = (
     <>
       <header className="history-panel__header">
@@ -211,15 +308,17 @@ export default function SharedTasksDialog({
         <div className="shared-section">
           <div className="shared-section__head">
             <h3>You shared</h3>
-            <span className="shared-section__count">{outgoing.length}</span>
+            <span className="shared-section__count">
+              {outgoingGroups.length}
+            </span>
           </div>
-          {outgoing.length === 0 ? (
+          {outgoingGroups.length === 0 ? (
             <p className="shared-empty">
               Open a personal task&apos;s details and add someone to share it.
             </p>
           ) : (
             <ul className="shared-request-list">
-              {outgoing.map((request) => renderRequest(request, "outgoing"))}
+              {outgoingGroups.map((group) => renderOutgoingGroup(group))}
             </ul>
           )}
         </div>

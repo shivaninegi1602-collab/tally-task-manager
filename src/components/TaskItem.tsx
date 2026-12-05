@@ -101,20 +101,46 @@ export default function TaskItem({
   );
   const assigneeName = task.assignedToName ?? assignedMember?.username ?? null;
   const sharedInfo = task.shared ?? null;
-  const otherPerson = sharedInfo?.people.find(
-    (person) => person.id !== currentUserId,
-  ) ?? null;
-  const otherName = otherPerson?.username ?? sharedInfo?.ownerName ?? null;
+  const sharedPeople = sharedInfo?.people ?? [];
+  const others = sharedPeople.filter((person) => person.id !== currentUserId);
+  const declinedOthers = others.filter((person) => person.declined);
+  const acceptedOthers = others.filter((person) => !person.declined);
+  const doneOthers = acceptedOthers.filter((person) => person.completed);
+  const todoOthers = acceptedOthers.filter((person) => !person.completed);
+
+  function mention(people: typeof sharedPeople): string {
+    const names = people.map((person) => `@${person.username}`);
+    if (names.length === 0) return "";
+    if (names.length === 1) return names[0];
+    if (names.length === 2) return `${names[0]} and ${names[1]}`;
+    return `${names.slice(0, -1).join(", ")}, and ${
+      names[names.length - 1]
+    }`;
+  }
+
   let sharedLabel = "";
-  if (sharedInfo && otherName) {
+  if (sharedInfo && others.length > 0) {
     if (sharedInfo.status === "pending") {
-      sharedLabel = `Waiting for @${otherName} to accept`;
-    } else if (sharedInfo.status === "declined" || otherPerson?.declined) {
-      sharedLabel = `@${otherName} removed their copy`;
-    } else if (otherPerson?.completed) {
-      sharedLabel = `@${otherName} finished their copy`;
+      sharedLabel = `Waiting for ${mention(
+        acceptedOthers.length > 0 ? acceptedOthers : others,
+      )} to accept`;
+    } else if (sharedInfo.status === "declined" || declinedOthers.length > 0) {
+      sharedLabel = `${mention(declinedOthers)} removed their ${
+        declinedOthers.length === 1 ? "copy" : "copies"
+      }`;
+    } else if (todoOthers.length > 0) {
+      sharedLabel = `${mention(todoOthers)} still ${
+        todoOthers.length === 1 ? "has" : "have"
+      } this to do`;
+      if (doneOthers.length > 0) {
+        sharedLabel += ` · ${mention(doneOthers)} finished`;
+      }
+    } else if (doneOthers.length > 0) {
+      sharedLabel = `${mention(doneOthers)} finished their ${
+        doneOthers.length === 1 ? "copy" : "copies"
+      }`;
     } else {
-      sharedLabel = `@${otherName} still has this to do`;
+      sharedLabel = `Shared with ${mention(acceptedOthers)}`;
     }
   }
   // Saved progress is a floor: work already done cannot be undone with the slider.
@@ -251,9 +277,11 @@ export default function TaskItem({
           {sharedLabel && (
             <span
               className={`task__shared is-${sharedInfo?.status ?? "pending"}${
-                otherPerson?.completed ? " is-done" : ""
+                doneOthers.length > 0 && todoOthers.length === 0
+                  ? " is-done"
+                  : ""
               }`}
-              title="This is a personal task shared with one other person. Your checkbox only changes your own copy."
+              title="A personal task shared with other people. Your checkbox only changes your own copy."
             >
               <UsersIcon />
               {sharedLabel}
@@ -695,7 +723,11 @@ export default function TaskItem({
                 }
               >
                 <option value="mine">Only my list</option>
-                <option value="both">Both people&apos;s lists</option>
+                <option value="both">
+                  {others.length > 1
+                    ? "Everyone's lists"
+                    : "Both people's lists"}
+                </option>
               </select>
               <span className="field__hint">
                 Completion always stays separate, whichever you choose.

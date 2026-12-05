@@ -46,8 +46,10 @@ export interface SharedTaskPerson {
 }
 
 export interface SharedTaskInfo {
-  /** Server request id used for completion and detail sync endpoints. */
+  /** This viewer's own server request id, used for sync endpoints. */
   requestId: string | null;
+  /** Every request record in the share group, one per recipient. */
+  requestIds: string[];
   ownerId: string;
   ownerName: string;
   role: "owner" | "recipient";
@@ -323,6 +325,11 @@ export function parseSharedInfo(value: unknown): SharedTaskInfo | null {
       typeof value.requestId === "string" && value.requestId
         ? value.requestId
         : null,
+    requestIds: Array.isArray(value.requestIds)
+      ? value.requestIds.filter(
+          (id): id is string => typeof id === "string" && id.length > 0,
+        )
+      : [],
     ownerId: value.ownerId,
     ownerName: value.ownerName.trim().slice(0, 24) || "unknown",
     role: value.role,

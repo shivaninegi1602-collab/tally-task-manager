@@ -6,6 +6,7 @@ import {
   type ChangeEvent,
   type ComponentType,
   type FormEvent,
+  type KeyboardEvent,
 } from "react";
 import DashboardView from "./components/DashboardView";
 import HistoryDialog from "./components/HistoryDialog";
@@ -23,6 +24,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ClockIcon,
+  CloseIcon,
   DashboardIcon,
   LogoutIcon,
   PersonIcon,
@@ -173,7 +175,7 @@ interface PendingSharedDelete {
   requestId: string;
   taskId: string | null;
   taskText: string;
-  otherName: string;
+  otherNames: string[];
   canRemoveBoth: boolean;
   source: "task" | "shared";
 }
@@ -183,6 +185,45 @@ function escapeSelector(value: string): string {
     return window.CSS.escape(value);
   }
   return value.replace(/["\\]/g, "\\$&");
+}
+
+function normalizeRecipient(value: string): string {
+  return value.trim().replace(/^@+/, "").replace(/\s+/g, "");
+}
+
+/** Adds comma/semicolon separated names to a recipient list without duplicates. */
+function mergeRecipients(base: string[], raw: string): string[] {
+  const next = [...base];
+  for (const part of raw.split(/[,;\n]+/)) {
+    const value = normalizeRecipient(part);
+    if (
+      value &&
+      !next.some((entry) => entry.toLowerCase() === value.toLowerCase())
+    ) {
+      next.push(value);
+    }
+  }
+  return next;
+}
+
+/**
+ * Copies the server's authoritative `shared` metadata onto the local tasks
+ * without disturbing any other edits in progress. Returns the same array when
+ * nothing changed so an idle poll does not trigger an autosave.
+ */
+function mergeSharedMetadata(current: Task[], remote: Task[]): Task[] {
+  const byId = new Map(remote.map((task) => [task.id, task]));
+  let changed = false;
+  const next = current.map((task) => {
+    const source = byId.get(task.id);
+    if (!source) return task;
+    const before = JSON.stringify(task.shared ?? null);
+    const after = JSON.stringify(source.shared ?? null);
+    if (before === after) return task;
+    changed = true;
+    return { ...task, shared: source.shared ?? null };
+  });
+  return changed ? next : current;
 }
 
 function sharingErrorNotice(error: unknown): string {
@@ -230,6 +271,7 @@ export default function App() {
   const [priorityValue, setPriorityValue] = useState<TaskPriority>(DEFAULT_PRIORITY);
   const [assigneeValue, setAssigneeValue] = useState("");
   const [shareValue, setShareValue] = useState("");
+  const [shareRecipients, setShareRecipients] = useState<string[]>([]);
   const [saveContact, setSaveContact] = useState(true);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [inputError, setInputError] = useState(false);
@@ -603,6 +645,44 @@ export default function App() {
     return () => window.removeEventListener("pagehide", handlePageHide);
   }, [tasks, history, ready, user, dataKey, spaceKey, activeSpaceId]);
 
+  // Keep shared-task status fresh while the owner waits for people to accept,
+  // or while someone completes their own copy. Only the `shared` metadata is
+  // merged so unsaved edits elsewhere are never clobbered.
+  useEffect(() => {
+    if (!user || !ready || dataKey !== spaceKey) return;
+
+    let cancelled = false;
+    const spaceId = activeSpaceId;
+
+    async function refresh() {
+      if (document.visibilityState === "hidden") return;
+      try {
+        const data = await fetchData(spaceId);
+        if (cancelled) return;
+        setTasks((current) => mergeSharedMetadata(current, data.tasks));
+        void loadSharedData();
+      } catch (error) {
+        if (cancelled) return;
+        if (error instanceof ApiError && error.status === 401) expireSession();
+      }
+    }
+
+    const handleVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    const timer = window.setInterval(() => void refresh(), 10000);
+    window.addEventListener("focus", handleVisible);
+    document.addEventListener("visibilitychange", handleVisible);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", handleVisible);
+      document.removeEventListener("visibilitychange", handleVisible);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, ready, dataKey, spaceKey, activeSpaceId]);
+
   useEffect(() => {
     return () => window.clearTimeout(announceTimerRef.current);
   }, []);
@@ -700,6 +780,7 @@ export default function App() {
     setSharedDelete(null);
     setAssigneeValue("");
     setShareValue("");
+    setShareRecipients([]);
     clearAnnouncement();
     resetSection();
     setAuthNotice("Your session expired. Please sign in again.");
@@ -718,6 +799,7 @@ export default function App() {
     clearAnnouncement();
     setAssigneeValue("");
     setShareValue("");
+    setShareRecipients([]);
     setActiveSpaceId(spaceId);
   }
 
@@ -866,6 +948,7 @@ export default function App() {
     setSharedDelete(null);
     setAssigneeValue("");
     setShareValue("");
+    setShareRecipients([]);
     clearAnnouncement();
     resetSection();
     setAuthNotice("");
@@ -883,8 +966,10 @@ export default function App() {
     }
 
     const now = Date.now();
-    const shareIdentifier = activeSpace ? "" : shareValue.trim();
-    const isSharing = shareIdentifier.length > 0;
+    const recipients = activeSpace
+      ? []
+      : mergeRecipients(shareRecipients, shareValue);
+    const isSharing = recipients.length > 0;
     const assignee = isSpaceOwner
       ? (activeSpace?.members.find((member) => member.id === assigneeValue) ??
         null)
@@ -932,6 +1017,7 @@ export default function App() {
       shared: isSharing && user
         ? {
             requestId: null,
+            requestIds: [],
             ownerId: user.id,
             ownerName: user.username,
             role: "owner",
@@ -949,38 +1035,41 @@ export default function App() {
     setPriorityValue(DEFAULT_PRIORITY);
     setAssigneeValue("");
     setShareValue("");
+    setShareRecipients([]);
     setSaveContact(true);
     setDetailsOpen(false);
     setInputError(false);
 
     if (isSharing && user) {
       void createSharedTask({
-        identifier: shareIdentifier,
+        identifiers: recipients,
         task,
         saveContact,
       })
         .then((created) => {
+          const names = created.map((entry) => `@${entry.recipient.username}`);
           mergeSharedInfo(task.id, {
-            requestId: created.id,
+            requestId: created[0]?.id ?? null,
+            requestIds: created.map((entry) => entry.id),
             ownerId: user.id,
             ownerName: user.username,
             role: "owner",
             status: "pending",
-            people: [
-              {
-                id: created.recipient.id,
-                username: created.recipient.username,
-                email: created.recipient.email || null,
-                accepted: false,
-                declined: false,
-                completed: false,
-                completedAt: null,
-              },
-            ],
+            people: created.map((entry) => ({
+              id: entry.recipient.id,
+              username: entry.recipient.username,
+              email: entry.recipient.email || null,
+              accepted: false,
+              declined: false,
+              completed: false,
+              completedAt: null,
+            })),
           });
           void loadSharedData();
           announce(
-            `Shared “${task.text}” with @${created.recipient.username}. Waiting for them to accept.`,
+            names.length === 1
+              ? `Shared “${task.text}” with ${names[0]}. Waiting for them to accept.`
+              : `Shared “${task.text}” with ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}. Waiting for them to accept.`,
           );
         })
         .catch((error: unknown) => {
@@ -992,6 +1081,40 @@ export default function App() {
     }
 
     inputRef.current?.focus();
+  }
+
+  function commitShareDraft() {
+    const next = mergeRecipients(shareRecipients, shareValue);
+    setShareRecipients(next);
+    setShareValue("");
+  }
+
+  function removeShareRecipient(value: string) {
+    setShareRecipients((current) =>
+      current.filter((entry) => entry !== value),
+    );
+  }
+
+  function handleShareKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Enter") {
+      if (shareValue.trim()) {
+        event.preventDefault();
+        commitShareDraft();
+      }
+      return;
+    }
+    if (event.key === "," || event.key === ";") {
+      event.preventDefault();
+      commitShareDraft();
+      return;
+    }
+    if (event.key === "Backspace" && shareValue === "") {
+      const last = shareRecipients[shareRecipients.length - 1];
+      if (last) {
+        event.preventDefault();
+        removeShareRecipient(last);
+      }
+    }
   }
 
   function handleInputChange(event: ChangeEvent<HTMLInputElement>) {
@@ -1321,14 +1444,15 @@ export default function App() {
     if (!task) return;
 
     if (task.shared?.requestId) {
-      const otherName =
-        task.shared.people.find((person) => person.id !== user?.id)?.username ??
-        task.shared.ownerName;
+      const names = (task.shared.people ?? [])
+        .filter((person) => person.id !== user?.id)
+        .map((person) => person.username)
+        .filter(Boolean);
       setSharedDelete({
         requestId: task.shared.requestId,
         taskId: id,
         taskText: task.text,
-        otherName,
+        otherNames: names.length > 0 ? names : [task.shared.ownerName],
         canRemoveBoth: task.shared.role === "owner",
         source: "task",
       });
@@ -1341,11 +1465,19 @@ export default function App() {
   }
 
   function requestSharedDelete(request: SharedTaskRequest) {
+    const groupNames = sharedRequests.outgoing
+      .filter((entry) => entry.task.id === request.task.id)
+      .map((entry) => entry.recipient.username)
+      .filter(Boolean);
+    const otherNames =
+      groupNames.length > 0
+        ? [...new Set(groupNames)]
+        : [request.recipient.username];
     setSharedDelete({
       requestId: request.id,
       taskId: null,
       taskText: request.task.text,
-      otherName: request.recipient.username,
+      otherNames,
       canRemoveBoth: true,
       source: "shared",
     });
@@ -1791,6 +1923,30 @@ export default function App() {
                             >
                               Share with
                             </label>
+
+                            {shareRecipients.length > 0 && (
+                              <ul
+                                className="share-chips"
+                                aria-label="People you are sharing with"
+                              >
+                                {shareRecipients.map((recipient) => (
+                                  <li className="share-chip" key={recipient}>
+                                    <span>@{recipient}</span>
+                                    <button
+                                      className="share-chip__remove"
+                                      type="button"
+                                      aria-label={`Remove @${recipient}`}
+                                      onClick={() =>
+                                        removeShareRecipient(recipient)
+                                      }
+                                    >
+                                      <CloseIcon />
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+
                             <input
                               className="field__input"
                               id="shareIdentifier"
@@ -1800,8 +1956,14 @@ export default function App() {
                               onChange={(event) =>
                                 setShareValue(event.target.value)
                               }
+                              onKeyDown={handleShareKeyDown}
+                              onBlur={commitShareDraft}
                               maxLength={254}
-                              placeholder="Username or email"
+                              placeholder={
+                                shareRecipients.length > 0
+                                  ? "Add another person"
+                                  : "Username or email"
+                              }
                               autoComplete="off"
                               autoCapitalize="none"
                               spellCheck={false}
@@ -1815,6 +1977,63 @@ export default function App() {
                                 />
                               ))}
                             </datalist>
+
+                            {contacts.some(
+                              (contact) =>
+                                !shareRecipients.some(
+                                  (recipient) =>
+                                    recipient.toLowerCase() ===
+                                      contact.username.toLowerCase() ||
+                                    (contact.email !== "" &&
+                                      recipient.toLowerCase() ===
+                                        contact.email.toLowerCase()),
+                                ),
+                            ) && (
+                              <div
+                                className="share-quick"
+                                aria-label="People you have shared with before"
+                              >
+                                <span className="share-quick__label">
+                                  Recent
+                                </span>
+                                {contacts
+                                  .filter(
+                                    (contact) =>
+                                      !shareRecipients.some(
+                                        (recipient) =>
+                                          recipient.toLowerCase() ===
+                                            contact.username.toLowerCase() ||
+                                          (contact.email !== "" &&
+                                            recipient.toLowerCase() ===
+                                              contact.email.toLowerCase()),
+                                      ),
+                                  )
+                                  .slice(0, 6)
+                                  .map((contact) => (
+                                    <button
+                                      className="share-quick__person"
+                                      key={contact.id}
+                                      type="button"
+                                      onClick={() =>
+                                        setShareRecipients((current) =>
+                                          mergeRecipients(
+                                            current,
+                                            contact.username,
+                                          ),
+                                        )
+                                      }
+                                    >
+                                      @{contact.username}
+                                    </button>
+                                  ))}
+                              </div>
+                            )}
+
+                            <p className="field__hint">
+                              Press Enter or comma to add each person. You can
+                              share with several people at once.
+                            </p>
+
                             <label className="field__check">
                               <input
                                 type="checkbox"
@@ -2045,7 +2264,7 @@ export default function App() {
       {sharedDelete && (
         <DeleteSharedDialog
           taskText={sharedDelete.taskText}
-          otherName={sharedDelete.otherName}
+          otherNames={sharedDelete.otherNames}
           canRemoveBoth={sharedDelete.canRemoveBoth}
           onClose={() => setSharedDelete(null)}
           onConfirm={confirmSharedDelete}
