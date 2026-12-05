@@ -3,28 +3,31 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ChangeEvent,
+  type ComponentType,
   type FormEvent,
 } from "react";
+import DashboardView from "./components/DashboardView";
 import HistoryDialog from "./components/HistoryDialog";
 import AuthScreen from "./components/AuthScreen";
 import DeleteSharedDialog from "./components/DeleteSharedDialog";
+import PageHeader from "./components/PageHeader";
 import PeopleDialog from "./components/PeopleDialog";
 import ProfileDialog from "./components/ProfileDialog";
 import SharedTasksDialog from "./components/SharedTasksDialog";
 import SpaceDialog from "./components/SpaceDialog";
 import TaskItem from "./components/TaskItem";
+import TeamsView from "./components/TeamsView";
 import ThemeSwitch from "./components/ThemeSwitch";
 import {
   CheckIcon,
   ChevronDownIcon,
   ClockIcon,
-  LockIcon,
+  DashboardIcon,
   LogoutIcon,
   PersonIcon,
   PlusIcon,
-  ShareIcon,
+  TasksIcon,
   UsersIcon,
 } from "./components/Icons";
 import {
@@ -89,6 +92,36 @@ const filterOptions: Array<{ key: Filter; label: string }> = [
   { key: "active", label: "Active" },
   { key: "completed", label: "Done" },
 ];
+
+const sectionKeys = [
+  "dashboard",
+  "tasks",
+  "history",
+  "teams",
+  "people",
+] as const;
+
+type Section = (typeof sectionKeys)[number];
+
+interface SectionNavItem {
+  key: Section;
+  label: string;
+  group: "Workspace" | "Connect";
+  Icon: ComponentType<{ className?: string }>;
+}
+
+const sectionNav: SectionNavItem[] = [
+  { key: "dashboard", label: "Dashboard", group: "Workspace", Icon: DashboardIcon },
+  { key: "tasks", label: "Tasks", group: "Workspace", Icon: TasksIcon },
+  { key: "history", label: "History", group: "Workspace", Icon: ClockIcon },
+  { key: "teams", label: "Teams", group: "Connect", Icon: UsersIcon },
+  { key: "people", label: "People", group: "Connect", Icon: PersonIcon },
+];
+
+function readSection(): Section {
+  const raw = window.location.hash.replace(/^#\/?/, "").trim();
+  return sectionKeys.includes(raw as Section) ? (raw as Section) : "dashboard";
+}
 
 /** How long a finished task stays visible before it settles into history. */
 const COMPLETION_VISIBLE_MS = 15_000;
@@ -176,9 +209,10 @@ export default function App() {
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
   const [dataKey, setDataKey] = useState<string | null>(null);
-  const [spaceDialog, setSpaceDialog] = useState<"create" | "manage" | null>(
-    null,
-  );
+  const [section, setSection] = useState<Section>(() => readSection());
+  const [spaceDialog, setSpaceDialog] = useState<
+    { mode: "create" } | { mode: "manage"; spaceId: string } | null
+  >(null);
   const [spaceNotice, setSpaceNotice] = useState("");
   const [sharingNotice, setSharingNotice] = useState("");
   const [contacts, setContacts] = useState<SpaceMember[]>([]);
@@ -186,8 +220,6 @@ export default function App() {
     incoming: SharedTaskRequest[];
     outgoing: SharedTaskRequest[];
   }>({ incoming: [], outgoing: [] });
-  const [peopleOpen, setPeopleOpen] = useState(false);
-  const [sharedOpen, setSharedOpen] = useState(false);
   const [sharedDelete, setSharedDelete] = useState<PendingSharedDelete | null>(
     null,
   );
@@ -201,7 +233,6 @@ export default function App() {
   const [saveContact, setSaveContact] = useState(true);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [inputError, setInputError] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [announcement, setAnnouncement] = useState("");
@@ -220,7 +251,6 @@ export default function App() {
   const spaceKey = activeSpaceId ? `space:${activeSpaceId}` : "personal";
   const showAuthors = activeSpace !== null;
   const isSpaceOwner = activeSpace?.ownerId === user?.id;
-  const pendingRequestCount = activeSpace?.requests.length ?? 0;
   const pendingSharedCount = sharedRequests.incoming.length;
 
   const visibleTasks = useMemo(() => {
@@ -260,8 +290,6 @@ export default function App() {
     [tasks],
   );
   const activeCount = tasks.length - completedCount;
-  const percent =
-    tasks.length === 0 ? 0 : Math.round((completedCount / tasks.length) * 100);
 
   const summary =
     tasks.length === 0
@@ -271,12 +299,10 @@ export default function App() {
         : `${activeCount} ${activeCount === 1 ? "task" : "tasks"} left · ${completedCount} done`;
 
   const historyBadge = history.length > 99 ? "99+" : String(history.length);
-  const historyLabel =
-    history.length === 0
-      ? `History ${historyBadge}: no completions yet`
-      : `History ${historyBadge}: ${history.length} ${
-          history.length === 1 ? "completion" : "completions"
-        } saved`;
+  const teamRequestCount = spaces.reduce(
+    (total, space) => total + space.requests.length,
+    0,
+  );
 
   const emptyMessage = !ready
     ? {
@@ -326,6 +352,24 @@ export default function App() {
     if (theme !== "system") return;
     return watchSystemTheme(() => applyTheme("system"));
   }, [theme]);
+
+  useEffect(() => {
+    function syncSection() {
+      setSection(readSection());
+    }
+
+    window.addEventListener("hashchange", syncSection);
+
+    if (!window.location.hash) {
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}#/dashboard`,
+      );
+    }
+
+    return () => window.removeEventListener("hashchange", syncSection);
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -600,6 +644,31 @@ export default function App() {
     }
   }, [filter, tasks]);
 
+  function navigate(next: Section) {
+    setSection(next);
+    const hash = `#/${next}`;
+    if (window.location.hash !== hash) {
+      window.location.hash = `/${next}`;
+    }
+  }
+
+  function resetSection() {
+    setSection("dashboard");
+    if (window.location.hash !== "#/dashboard") {
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}#/dashboard`,
+      );
+    }
+  }
+
+  function openManageSpace(spaceId?: string | null) {
+    const id = spaceId ?? activeSpaceId;
+    if (!id) return;
+    setSpaceDialog({ mode: "manage", spaceId: id });
+  }
+
   function announce(message: string) {
     window.clearTimeout(announceTimerRef.current);
     setAnnouncement("");
@@ -627,13 +696,12 @@ export default function App() {
     setSharingNotice("");
     setContacts([]);
     setSharedRequests({ incoming: [], outgoing: [] });
-    setPeopleOpen(false);
-    setSharedOpen(false);
     setProfileOpen(false);
     setSharedDelete(null);
     setAssigneeValue("");
     setShareValue("");
     clearAnnouncement();
+    resetSection();
     setAuthNotice("Your session expired. Please sign in again.");
   }
 
@@ -656,7 +724,9 @@ export default function App() {
   function handleSpaceGone(spaceId: string) {
     setSpaces((current) => current.filter((space) => space.id !== spaceId));
     setActiveSpaceId((current) => (current === spaceId ? null : current));
-    setSpaceDialog((current) => (current === "manage" ? null : current));
+    setSpaceDialog((current) =>
+      current?.mode === "manage" ? null : current,
+    );
     setSpaceNotice("You no longer have access to that shared list.");
     setAssigneeValue("");
     clearAnnouncement();
@@ -792,13 +862,12 @@ export default function App() {
     setSharingNotice("");
     setContacts([]);
     setSharedRequests({ incoming: [], outgoing: [] });
-    setPeopleOpen(false);
-    setSharedOpen(false);
     setProfileOpen(false);
     setSharedDelete(null);
     setAssigneeValue("");
     setShareValue("");
     clearAnnouncement();
+    resetSection();
     setAuthNotice("");
     setSigningOut(false);
   }
@@ -1272,7 +1341,6 @@ export default function App() {
   }
 
   function requestSharedDelete(request: SharedTaskRequest) {
-    setSharedOpen(false);
     setSharedDelete({
       requestId: request.id,
       taskId: null,
@@ -1336,6 +1404,58 @@ export default function App() {
     );
   }
 
+  const listName = activeSpace ? activeSpace.name : "My tasks";
+  const showListSwitcher =
+    section === "dashboard" || section === "tasks" || section === "history";
+
+  const pageCopy = (() => {
+    switch (section) {
+      case "tasks":
+        return {
+          eyebrow: `Tasks · ${listName}`,
+          title: "What's on your mind?",
+          subtitle: activeSpace
+            ? `Shared with ${activeSpace.members.length} ${
+                activeSpace.members.length === 1 ? "person" : "people"
+              } in ${activeSpace.name}. Add a task and keep it moving.`
+            : "Capture it now. Finish it when you're ready. Your personal list stays private.",
+        };
+      case "history":
+        return {
+          eyebrow: `History · ${listName}`,
+          title: "Finished work",
+          subtitle: `Every task completed in ${listName} is saved here with its full progress trail.`,
+        };
+      case "teams":
+        return {
+          eyebrow: "Teams",
+          title: "Shared lists",
+          subtitle:
+            "Create a list for shared work, invite people, and keep every team in one place.",
+        };
+      case "people":
+        return {
+          eyebrow: "People",
+          title: "Your people",
+          subtitle:
+            "Saved people and the personal tasks you share with them, separate from your team lists.",
+        };
+      case "dashboard":
+      default:
+        return {
+          eyebrow: `Dashboard · ${listName}`,
+          title: user ? `Welcome back, @${user.username}` : "Welcome back",
+          subtitle: !ready
+            ? "Loading your overview…"
+            : tasks.length === 0
+              ? `A quiet start for ${listName}. Add a task whenever you're ready.`
+              : `${activeCount} open ${
+                  activeCount === 1 ? "task" : "tasks"
+                } · ${completedCount} finished in ${listName}.`,
+        };
+    }
+  })();
+
   if (!authChecked) {
     return (
       <>
@@ -1377,6 +1497,23 @@ export default function App() {
       />
     );
   }
+
+  const managedSpace =
+    spaceDialog?.mode === "manage"
+      ? (spaces.find((space) => space.id === spaceDialog.spaceId) ?? null)
+      : null;
+
+  const pageActions =
+    section === "teams" ? (
+      <button
+        className="btn-add page-head__new"
+        type="button"
+        onClick={() => setSpaceDialog({ mode: "create" })}
+      >
+        <PlusIcon />
+        New shared list
+      </button>
+    ) : undefined;
 
   return (
     <>
@@ -1421,45 +1558,6 @@ export default function App() {
               <span className="account__email">@{user.username}</span>
             </button>
             <button
-              className={`history-btn shared-btn${
-                pendingSharedCount > 0 ? " has-pending" : ""
-              }`}
-              type="button"
-              aria-haspopup="dialog"
-              aria-expanded={sharedOpen}
-              aria-label={
-                pendingSharedCount > 0
-                  ? `Shared tasks: ${pendingSharedCount} request${
-                      pendingSharedCount === 1 ? "" : "s"
-                    } waiting`
-                  : "Shared tasks"
-              }
-              onClick={() => setSharedOpen(true)}
-              title="Personal shared tasks"
-            >
-              <ShareIcon />
-              <span className="history-btn__label">Shared</span>
-              {pendingSharedCount > 0 && (
-                <span className="history-btn__count" key={pendingSharedCount}>
-                  {pendingSharedCount}
-                </span>
-              )}
-            </button>
-            <button
-              className="history-btn"
-              type="button"
-              aria-haspopup="dialog"
-              aria-expanded={historyOpen}
-              aria-label={historyLabel}
-              onClick={() => setHistoryOpen(true)}
-            >
-              <ClockIcon />
-              <span className="history-btn__label">History</span>{" "}
-              <span className="history-btn__count" key={history.length}>
-                {historyBadge}
-              </span>
-            </button>
-            <button
               className="logout-btn"
               type="button"
               onClick={handleLogout}
@@ -1472,118 +1570,67 @@ export default function App() {
           </div>
         </header>
 
-        <div className="workspace">
-          <aside className="team-sidebar" aria-label="Task lists">
-            <div className="team-sidebar__group">
-              <p className="team-sidebar__label">Personal</p>
-              <button
-                className={`team-link${activeSpaceId === null ? " is-active" : ""}`}
-                type="button"
-                aria-pressed={activeSpaceId === null}
-                onClick={() => selectSpace(null)}
-              >
-                <LockIcon />
-                <span className="team-link__text">My tasks</span>
-              </button>
-              <button
-                className="team-link team-link--people"
-                type="button"
-                aria-haspopup="dialog"
-                onClick={() => setPeopleOpen(true)}
-              >
-                <PersonIcon />
-                <span className="team-link__text">Saved people</span>
-                {contacts.length > 0 && (
-                  <span className="team-link__count">{contacts.length}</span>
-                )}
-              </button>
-            </div>
+        <div className="app-shell">
+          <aside className="app-nav">
+            <nav className="section-nav" aria-label="Sections">
+              {(["Workspace", "Connect"] as const).map((group) => (
+                <div className="section-nav__group" key={group}>
+                  <p className="section-nav__label">{group}</p>
+                  {sectionNav
+                    .filter((item) => item.group === group)
+                    .map(({ key, label, Icon }) => {
+                      const badge =
+                        key === "history"
+                          ? history.length > 0
+                            ? historyBadge
+                            : null
+                          : key === "people"
+                            ? pendingSharedCount > 0
+                              ? String(pendingSharedCount)
+                              : null
+                            : key === "teams"
+                              ? teamRequestCount > 0
+                                ? String(teamRequestCount)
+                                : null
+                              : null;
 
-            <div className="team-sidebar__group">
-              <div className="team-sidebar__head">
-                <p className="team-sidebar__label">Team work</p>
-                <button
-                  className="team-sidebar__new"
-                  type="button"
-                  onClick={() => setSpaceDialog("create")}
-                  aria-label="New shared list"
-                  title="New shared list"
-                >
-                  <PlusIcon />
-                </button>
-              </div>
-
-              {spaces.length === 0 ? (
-                <p className="team-sidebar__empty">
-                  Create a list to work with other people.
-                </p>
-              ) : (
-                <ul className="team-list">
-                  {spaces.map((space) => (
-                    <li key={space.id}>
-                      <button
-                        className={`team-link${activeSpaceId === space.id ? " is-active" : ""}`}
-                        type="button"
-                        aria-pressed={activeSpaceId === space.id}
-                        onClick={() => selectSpace(space.id)}
-                      >
-                        <span className="team-link__avatar" aria-hidden="true">
-                          {space.name.charAt(0).toUpperCase()}
-                        </span>
-                        <span className="team-link__text">{space.name}</span>
-                        {space.requests.length > 0 && (
-                          <span
-                            className="team-link__badge"
-                            title={`${space.requests.length} pending ${
-                              space.requests.length === 1
-                                ? "request"
-                                : "requests"
-                            }`}
-                          >
-                            {space.requests.length}
-                          </span>
-                        )}
-                        <span className="team-link__count">
-                          {space.members.length}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-
-            {activeSpace && (
-              <div className="team-sidebar__active">
-                <div className="team-sidebar__active-head">
-                  <span className="team-sidebar__active-name">
-                    {activeSpace.name}
-                  </span>
-                  <span className="team-sidebar__role">
-                    {isSpaceOwner ? "Owner" : "Member"}
-                  </span>
+                      return (
+                        <button
+                          className={`section-link${
+                            section === key ? " is-active" : ""
+                          }`}
+                          key={key}
+                          type="button"
+                          aria-current={section === key ? "page" : undefined}
+                          onClick={() => navigate(key)}
+                        >
+                          <Icon />
+                          <span className="section-link__label">{label}</span>
+                          {badge && (
+                            <span className="section-link__count">{badge}</span>
+                          )}
+                        </button>
+                      );
+                    })}
                 </div>
-                <p className="team-sidebar__meta">
-                  {activeSpace.members.length}{" "}
-                  {activeSpace.members.length === 1 ? "person" : "people"}
-                  {pendingRequestCount > 0
-                    ? ` · ${pendingRequestCount} pending`
-                    : ""}
-                </p>
-                <button
-                  className="team-sidebar__manage"
-                  type="button"
-                  aria-haspopup="dialog"
-                  onClick={() => setSpaceDialog("manage")}
-                >
-                  <UsersIcon />
-                  Manage team
-                </button>
-              </div>
-            )}
+              ))}
+            </nav>
+
+            <div className="app-nav__foot">
+              <p className="app-nav__foot-label">Working list</p>
+              <p className="app-nav__foot-name">{listName}</p>
+              <button
+                className="app-nav__new"
+                type="button"
+                onClick={() => setSpaceDialog({ mode: "create" })}
+              >
+                <PlusIcon />
+                New shared list
+              </button>
+            </div>
           </aside>
 
-          <div className="workspace__main">
+          <div className="workspace__main app-main">
             {spaceNotice && (
               <p className="space-notice" role="status">
                 {spaceNotice}
@@ -1603,291 +1650,373 @@ export default function App() {
               </p>
             )}
 
-        <section className="hero" aria-labelledby="pageTitle">
-          <div className="hero__copy">
-            <p className="eyebrow">
-              {activeSpace ? "Shared list" : "A calmer way to get things done"}
-            </p>
-            <h1 id="pageTitle">What's on your mind?</h1>
-            <p className="hero__subtitle">
-              Capture it now. Finish it when you're ready.
-            </p>
-          </div>
+            <PageHeader
+              eyebrow={pageCopy.eyebrow}
+              title={pageCopy.title}
+              subtitle={pageCopy.subtitle}
+              actions={pageActions}
+              spaces={showListSwitcher ? spaces : undefined}
+              activeSpaceId={activeSpaceId}
+              onSelectSpace={showListSwitcher ? selectSpace : undefined}
+              onManageSpace={
+                showListSwitcher && activeSpaceId
+                  ? () => openManageSpace(activeSpaceId)
+                  : undefined
+              }
+            />
 
-          <div
-            className="progress"
-            role="img"
-            aria-label={
-              tasks.length === 0
-                ? "No tasks yet, 0% complete"
-                : `${percent}% of tasks complete, ${completedCount} of ${tasks.length} done`
-            }
-            style={{ "--progress": percent } as CSSProperties}
-          >
-            <div className="progress__ring">
-              <span className="progress__value">{percent}%</span>
-            </div>
-            <span className="progress__label">done</span>
-          </div>
-        </section>
-
-        <section className="composer" aria-label="Add a task">
-          <form
-            className={`composer__form${inputError ? " is-invalid" : ""}`}
-            onSubmit={handleSubmit}
-            noValidate
-          >
-            <div className="composer__row">
-              <span className="composer__icon" aria-hidden="true">
-                <PlusIcon />
-              </span>
-              <label className="sr-only" htmlFor="taskInput">
-                Add a new task
-              </label>
-              <input
-                ref={inputRef}
-                className="composer__input"
-                id="taskInput"
-                name="task"
-                type="text"
-                placeholder={
-                  activeSpace
-                    ? `Add a task to ${activeSpace.name}…`
-                    : "Add a task…"
-                }
-                autoComplete="off"
-                maxLength={120}
-                enterKeyHint="done"
-                value={inputValue}
-                onChange={handleInputChange}
-                aria-invalid={inputError}
-                aria-describedby={inputError ? "formError" : undefined}
+            {section === "dashboard" && (
+              <DashboardView
+                tasks={tasks}
+                history={history}
+                space={activeSpace}
+                spaces={spaces}
+                contacts={contacts}
+                currentUserId={user.id}
+                ready={ready}
+                onOpenTasks={() => navigate("tasks")}
+                onOpenHistory={() => navigate("history")}
+                onOpenTeams={() => navigate("teams")}
+                onOpenPeople={() => navigate("people")}
+                onToggle={handleToggle}
               />
-              <button
-                className="details-toggle"
-                type="button"
-                aria-expanded={detailsOpen}
-                aria-controls="composerDetails"
-                onClick={() => setDetailsOpen((open) => !open)}
-              >
-                <ChevronDownIcon />
-                Details
-              </button>
-              <button className="btn-add" type="submit">
-                Add task
-              </button>
-            </div>
+            )}
 
-            {detailsOpen && (
-              <div
-                className={`composer__details${
-                  activeSpace && isSpaceOwner ? " has-assignee" : ""
-                }`}
-                id="composerDetails"
-              >
-                <label className="field">
-                  <span className="field__label">Description</span>
-                  <textarea
-                    className="field__input field__textarea"
-                    rows={2}
-                    value={descriptionValue}
-                    onChange={(event) => setDescriptionValue(event.target.value)}
-                    maxLength={600}
-                    placeholder="Add notes, links, or details…"
-                  />
-                </label>
-
-                <label className="field field--deadline">
-                  <span className="field__label">Deadline</span>
-                  <input
-                    className="field__input"
-                    type="datetime-local"
-                    step={60}
-                    value={deadlineValue}
-                    onChange={(event) => setDeadlineValue(event.target.value)}
-                  />
-                </label>
-
-                <label className="field field--priority">
-                  <span className="field__label">Priority</span>
-                  <select
-                    className="field__input"
-                    value={priorityValue ?? ""}
-                    onChange={(event) =>
-                      setPriorityValue(parsePriority(event.target.value))
-                    }
+            {section === "tasks" && (
+              <div className="task-page">
+                <section className="composer" aria-label="Add a task">
+                  <form
+                    className={`composer__form${inputError ? " is-invalid" : ""}`}
+                    onSubmit={handleSubmit}
+                    noValidate
                   >
-                    <option value="">{NO_PRIORITY_LABEL}</option>
-                    {PRIORITIES.map((priority) => (
-                      <option key={priority} value={priority}>
-                        {PRIORITY_LABELS[priority]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                {!activeSpace && (
-                  <div className="field field--share">
-                    <label className="field__label" htmlFor="shareIdentifier">
-                      Share with
-                    </label>
-                    <input
-                      className="field__input"
-                      id="shareIdentifier"
-                      type="text"
-                      list="savedPeople"
-                      value={shareValue}
-                      onChange={(event) => setShareValue(event.target.value)}
-                      maxLength={254}
-                      placeholder="Username or email"
-                      autoComplete="off"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                    />
-                    <datalist id="savedPeople">
-                      {contacts.map((contact) => (
-                        <option
-                          key={contact.id}
-                          value={contact.username}
-                          label={contact.email || undefined}
-                        />
-                      ))}
-                    </datalist>
-                    <label className="field__check">
+                    <div className="composer__row">
+                      <span className="composer__icon" aria-hidden="true">
+                        <PlusIcon />
+                      </span>
+                      <label className="sr-only" htmlFor="taskInput">
+                        Add a new task
+                      </label>
                       <input
-                        type="checkbox"
-                        checked={saveContact}
-                        onChange={(event) =>
-                          setSaveContact(event.target.checked)
+                        ref={inputRef}
+                        className="composer__input"
+                        id="taskInput"
+                        name="task"
+                        type="text"
+                        placeholder={
+                          activeSpace
+                            ? `Add a task to ${activeSpace.name}…`
+                            : "Add a task…"
                         }
+                        autoComplete="off"
+                        maxLength={120}
+                        enterKeyHint="done"
+                        value={inputValue}
+                        onChange={handleInputChange}
+                        aria-invalid={inputError}
+                        aria-describedby={inputError ? "formError" : undefined}
                       />
-                      Save to people
-                    </label>
-                  </div>
-                )}
+                      <button
+                        className="details-toggle"
+                        type="button"
+                        aria-expanded={detailsOpen}
+                        aria-controls="composerDetails"
+                        onClick={() => setDetailsOpen((open) => !open)}
+                      >
+                        <ChevronDownIcon />
+                        Details
+                      </button>
+                      <button className="btn-add" type="submit">
+                        Add task
+                      </button>
+                    </div>
 
-                {activeSpace && isSpaceOwner && (
-                  <label className="field field--assignee">
-                    <span className="field__label">Assign to</span>
-                    <select
-                      className="field__input"
-                      value={assigneeValue}
-                      onChange={(event) => setAssigneeValue(event.target.value)}
-                    >
-                      <option value="">Unassigned</option>
-                      {activeSpace.members.map((member) => (
-                        <option key={member.id} value={member.id}>
-                          @{member.username}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
+                    {detailsOpen && (
+                      <div
+                        className={`composer__details${
+                          activeSpace && isSpaceOwner ? " has-assignee" : ""
+                        }`}
+                        id="composerDetails"
+                      >
+                        <label className="field">
+                          <span className="field__label">Description</span>
+                          <textarea
+                            className="field__input field__textarea"
+                            rows={2}
+                            value={descriptionValue}
+                            onChange={(event) =>
+                              setDescriptionValue(event.target.value)
+                            }
+                            maxLength={600}
+                            placeholder="Add notes, links, or details…"
+                          />
+                        </label>
+
+                        <label className="field field--deadline">
+                          <span className="field__label">Deadline</span>
+                          <input
+                            className="field__input"
+                            type="datetime-local"
+                            step={60}
+                            value={deadlineValue}
+                            onChange={(event) =>
+                              setDeadlineValue(event.target.value)
+                            }
+                          />
+                        </label>
+
+                        <label className="field field--priority">
+                          <span className="field__label">Priority</span>
+                          <select
+                            className="field__input"
+                            value={priorityValue ?? ""}
+                            onChange={(event) =>
+                              setPriorityValue(parsePriority(event.target.value))
+                            }
+                          >
+                            <option value="">{NO_PRIORITY_LABEL}</option>
+                            {PRIORITIES.map((priority) => (
+                              <option key={priority} value={priority}>
+                                {PRIORITY_LABELS[priority]}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        {!activeSpace && (
+                          <div className="field field--share">
+                            <label
+                              className="field__label"
+                              htmlFor="shareIdentifier"
+                            >
+                              Share with
+                            </label>
+                            <input
+                              className="field__input"
+                              id="shareIdentifier"
+                              type="text"
+                              list="savedPeople"
+                              value={shareValue}
+                              onChange={(event) =>
+                                setShareValue(event.target.value)
+                              }
+                              maxLength={254}
+                              placeholder="Username or email"
+                              autoComplete="off"
+                              autoCapitalize="none"
+                              spellCheck={false}
+                            />
+                            <datalist id="savedPeople">
+                              {contacts.map((contact) => (
+                                <option
+                                  key={contact.id}
+                                  value={contact.username}
+                                  label={contact.email || undefined}
+                                />
+                              ))}
+                            </datalist>
+                            <label className="field__check">
+                              <input
+                                type="checkbox"
+                                checked={saveContact}
+                                onChange={(event) =>
+                                  setSaveContact(event.target.checked)
+                                }
+                              />
+                              Save to people
+                            </label>
+                          </div>
+                        )}
+
+                        {activeSpace && isSpaceOwner && (
+                          <label className="field field--assignee">
+                            <span className="field__label">Assign to</span>
+                            <select
+                              className="field__input"
+                              value={assigneeValue}
+                              onChange={(event) =>
+                                setAssigneeValue(event.target.value)
+                              }
+                            >
+                              <option value="">Unassigned</option>
+                              {activeSpace.members.map((member) => (
+                                <option key={member.id} value={member.id}>
+                                  @{member.username}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+                      </div>
+                    )}
+                  </form>
+                  {inputError && (
+                    <p className="form-error" id="formError" role="alert">
+                      Please write a task first.
+                    </p>
+                  )}
+                </section>
+
+                <section className="tasks" aria-labelledby="tasksHeading">
+                  <div className="tasks__toolbar">
+                    <div className="filters" role="group" aria-label="Filter tasks">
+                      {filterOptions.map((option) => {
+                        const count =
+                          option.key === "all"
+                            ? allVisibleCount
+                            : option.key === "overdue"
+                              ? overdueCount
+                              : option.key === "active"
+                                ? activeCount
+                                : completedCount;
+
+                        return (
+                          <button
+                            key={option.key}
+                            className={`filter${
+                              filter === option.key ? " is-active" : ""
+                            }`}
+                            type="button"
+                            data-filter={option.key}
+                            aria-pressed={filter === option.key}
+                            onClick={() => setFilter(option.key)}
+                          >
+                            {option.label}{" "}
+                            <span className="filter__count">{count}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {completedCount > 0 && (
+                      <button
+                        className="clear-btn"
+                        type="button"
+                        onClick={handleClearCompleted}
+                      >
+                        Clear completed
+                      </button>
+                    )}
+                  </div>
+
+                  <h2 className="sr-only" id="tasksHeading">
+                    Your tasks
+                  </h2>
+                  <ul className="task-list" ref={taskListRef}>
+                    {visibleTasks.map((task) => (
+                      <TaskItem
+                        key={task.id}
+                        task={task}
+                        completionSecondsLeft={completionSecondsLeft(task, now)}
+                        showAuthors={showAuthors}
+                        members={activeSpace?.members}
+                        canAssign={showAuthors && isSpaceOwner}
+                        currentUserId={user.id}
+                        onAssign={handleAssign}
+                        onToggle={handleToggle}
+                        onProgress={handleProgress}
+                        onLogProgress={handleLogProgress}
+                        onUpdate={handleUpdate}
+                        onDelete={handleDelete}
+                      />
+                    ))}
+                  </ul>
+
+                  {visibleTasks.length === 0 && (
+                    <div className="empty-state">
+                      <span className="empty-state__art" aria-hidden="true">
+                        <svg
+                          viewBox="0 0 48 48"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <path
+                            d="M15 10.5h18a3 3 0 0 1 3 3v24a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3v-24a3 3 0 0 1 3-3Z"
+                            strokeWidth="1.8"
+                          />
+                          <path d="M18.5 6.5h11v8h-11z" strokeWidth="1.8" />
+                          <path d="m17.5 25 3.2 3.2 7-7.4" strokeWidth="2.2" />
+                          <path
+                            d="M17.5 34h13"
+                            strokeWidth="1.8"
+                            opacity=".5"
+                          />
+                        </svg>
+                      </span>
+                      <p className="empty-state__title">{emptyMessage.title}</p>
+                      <p className="empty-state__text">{emptyMessage.text}</p>
+                    </div>
+                  )}
+                </section>
+
+                <footer className="app__footer">
+                  <p className="summary">{summary}</p>
+                  <p className="hint">
+                    <kbd>Enter</kbd> to add a task
+                  </p>
+                </footer>
               </div>
             )}
-          </form>
-          {inputError && (
-            <p className="form-error" id="formError" role="alert">
-              Please write a task first.
-            </p>
-          )}
-        </section>
 
-        <section className="tasks" aria-labelledby="tasksHeading">
-          <div className="tasks__toolbar">
-            <div className="filters" role="group" aria-label="Filter tasks">
-              {filterOptions.map((option) => {
-                const count =
-                  option.key === "all"
-                    ? allVisibleCount
-                    : option.key === "overdue"
-                      ? overdueCount
-                      : option.key === "active"
-                        ? activeCount
-                        : completedCount;
-
-                return (
-                  <button
-                    key={option.key}
-                    className={`filter${filter === option.key ? " is-active" : ""}`}
-                    type="button"
-                    data-filter={option.key}
-                    aria-pressed={filter === option.key}
-                    onClick={() => setFilter(option.key)}
-                  >
-                    {option.label} <span className="filter__count">{count}</span>
-                  </button>
-                );
-              })}
-            </div>
-            {completedCount > 0 && (
-              <button
-                className="clear-btn"
-                type="button"
-                onClick={handleClearCompleted}
-              >
-                Clear completed
-              </button>
-            )}
-          </div>
-
-          <h2 className="sr-only" id="tasksHeading">
-            Your tasks
-          </h2>
-          <ul className="task-list" ref={taskListRef}>
-            {visibleTasks.map((task) => (
-              <TaskItem
-                key={task.id}
-                task={task}
-                completionSecondsLeft={completionSecondsLeft(task, now)}
+            {section === "history" && (
+              <HistoryDialog
+                history={history}
                 showAuthors={showAuthors}
-                members={activeSpace?.members}
-                canAssign={showAuthors && isSpaceOwner}
-                currentUserId={user.id}
-                onAssign={handleAssign}
-                onToggle={handleToggle}
-                onProgress={handleProgress}
-                onLogProgress={handleLogProgress}
-                onUpdate={handleUpdate}
-                onDelete={handleDelete}
+                onClear={handleClearHistory}
+                inline
               />
-            ))}
-          </ul>
-          <p className="sr-only" role="status" aria-live="polite">
-            {announcement}
-          </p>
+            )}
 
-          {visibleTasks.length === 0 && (
-            <div className="empty-state">
-              <span className="empty-state__art" aria-hidden="true">
-                <svg
-                  viewBox="0 0 48 48"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path
-                    d="M15 10.5h18a3 3 0 0 1 3 3v24a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3v-24a3 3 0 0 1 3-3Z"
-                    strokeWidth="1.8"
-                  />
-                  <path d="M18.5 6.5h11v8h-11z" strokeWidth="1.8" />
-                  <path d="m17.5 25 3.2 3.2 7-7.4" strokeWidth="2.2" />
-                  <path d="M17.5 34h13" strokeWidth="1.8" opacity=".5" />
-                </svg>
-              </span>
-              <p className="empty-state__title">{emptyMessage.title}</p>
-              <p className="empty-state__text">{emptyMessage.text}</p>
-            </div>
-          )}
-        </section>
+            {section === "teams" && (
+              <TeamsView
+                spaces={spaces}
+                activeSpaceId={activeSpaceId}
+                currentUserId={user.id}
+                onCreate={() => setSpaceDialog({ mode: "create" })}
+                onOpenTasks={(spaceId) => {
+                  selectSpace(spaceId);
+                  navigate("tasks");
+                }}
+                onManage={(spaceId) => openManageSpace(spaceId)}
+              />
+            )}
 
-            <footer className="app__footer">
-              <p className="summary">{summary}</p>
-              <p className="hint">
-                <kbd>Enter</kbd> to add a task
-              </p>
-            </footer>
+            {section === "people" && (
+              <div className="people-grid">
+                <PeopleDialog
+                  inline
+                  contacts={contacts}
+                  onAdded={(contact) =>
+                    setContacts((current) =>
+                      current.some((entry) => entry.id === contact.id)
+                        ? current
+                        : [...current, contact],
+                    )
+                  }
+                  onRemoved={(contactId) =>
+                    setContacts((current) =>
+                      current.filter((entry) => entry.id !== contactId),
+                    )
+                  }
+                />
+
+                <SharedTasksDialog
+                  inline
+                  incoming={sharedRequests.incoming}
+                  outgoing={sharedRequests.outgoing}
+                  onChange={() => {
+                    void loadSharedData();
+                    void reloadCurrentData();
+                  }}
+                  onRequestDelete={requestSharedDelete}
+                />
+              </div>
+            )}
+
+            <p className="sr-only" role="status" aria-live="polite">
+              {announcement}
+            </p>
           </div>
         </div>
       </main>
@@ -1913,47 +2042,6 @@ export default function App() {
         />
       )}
 
-      {historyOpen && (
-        <HistoryDialog
-          history={history}
-          showAuthors={showAuthors}
-          onClose={() => setHistoryOpen(false)}
-          onClear={handleClearHistory}
-        />
-      )}
-
-      {peopleOpen && (
-        <PeopleDialog
-          contacts={contacts}
-          onClose={() => setPeopleOpen(false)}
-          onAdded={(contact) =>
-            setContacts((current) =>
-              current.some((entry) => entry.id === contact.id)
-                ? current
-                : [...current, contact],
-            )
-          }
-          onRemoved={(contactId) =>
-            setContacts((current) =>
-              current.filter((entry) => entry.id !== contactId),
-            )
-          }
-        />
-      )}
-
-      {sharedOpen && (
-        <SharedTasksDialog
-          incoming={sharedRequests.incoming}
-          outgoing={sharedRequests.outgoing}
-          onClose={() => setSharedOpen(false)}
-          onChange={() => {
-            void loadSharedData();
-            void reloadCurrentData();
-          }}
-          onRequestDelete={requestSharedDelete}
-        />
-      )}
-
       {sharedDelete && (
         <DeleteSharedDialog
           taskText={sharedDelete.taskText}
@@ -1964,7 +2052,7 @@ export default function App() {
         />
       )}
 
-      {spaceDialog === "create" && (
+      {spaceDialog?.mode === "create" && (
         <SpaceDialog
           mode="create"
           space={null}
@@ -1976,10 +2064,10 @@ export default function App() {
         />
       )}
 
-      {spaceDialog === "manage" && activeSpace && (
+      {managedSpace && (
         <SpaceDialog
           mode="manage"
-          space={activeSpace}
+          space={managedSpace}
           currentUserId={user.id}
           onClose={() => setSpaceDialog(null)}
           onCreated={handleSpaceCreated}

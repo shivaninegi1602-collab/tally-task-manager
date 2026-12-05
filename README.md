@@ -2,7 +2,7 @@
 
 A calm task manager built with **React, TypeScript, and Vite**. Add tasks with descriptions, deadlines, priorities, and timed progress notes; keep a completion history that shows late finishes. Data is stored in a local JSON file through a small Node backend, so it survives closing the app or the browser.
 
-Tally has username/password accounts with an email on file, and can also sign you in with **Google**. Every account gets its own private tasks and history. **Shared lists** are for team work: everyone in one sees the same tasks, progress steps, and completion history, and a dedicated **Team work** sidebar keeps them separate from your own tasks. For one-to-one errands that shouldn't become team work, you can also share a personal task directly with another Tally account. Each person gets their own copy in **My tasks**, with their own checkbox.
+Tally has username/password accounts with an email on file, and can also sign you in with **Google**. Every account gets its own private tasks and history. **Shared lists** are for team work: everyone in one sees the same tasks, progress steps, and completion history, and a dedicated **Teams** section keeps them separate from your own tasks. For one-to-one errands that shouldn't become team work, you can also share a personal task directly with another Tally account. Each person gets their own copy in **My tasks**, with their own checkbox.
 
 Click your account pill in the header to open **Profile**, which shows your username, email, sign-in method, member-since date, activity counts, and a theme switch. When you finish a task, its history entry is saved immediately and the card stays on screen for 15 seconds with a countdown before it settles into **History**.
 
@@ -41,7 +41,7 @@ npm run preview    # Preview the production build (run the API separately)
 - Open your **Profile** from the header account pill to see your account details, activity counts, theme switch, and sign-out
 - Each account has private tasks, history, and progress notes
 - Create shared lists and invite other accounts by username **or email**
-- A separate **Team work** sidebar lists your shared lists and highlights pending join requests
+- The **Teams** section lists your shared lists, highlights pending join requests, and opens each list's tasks or settings
 - Everyone in a shared list can add, edit, complete, and delete its tasks and see its history
 - Task rows show who added them, who they are assigned to, and who wrote each progress step or completion
 - List owners can add and remove people, approve or reject join requests, assign tasks, and delete the list
@@ -72,6 +72,16 @@ npm run preview    # Preview the production build (run the API separately)
 - Responsive layout and keyboard-accessible controls
 - Tasks, lists, and history are saved to a local JSON file by the bundled backend
 
+## Sections
+
+Tally is split into focused sections instead of one crowded home screen. On desktop they live in the left rail; on narrow screens the same links become a swipeable tab bar. The address bar keeps the current section (`#/dashboard`, `#/tasks`, and so on), so refresh and browser back/forward stay put.
+
+- **Dashboard** — the overview: completion ring, open/overdue/done/history counts, tasks that need attention, upcoming deadlines, recent finishes, and the current team.
+- **Tasks** — the working list with the composer, details, filters, and task rows. Switch between **My tasks** and shared lists from the header.
+- **History** — every completion for the current list, with full snapshots and progress timelines.
+- **Teams** — shared list cards with members, pending requests, open-tasks, and manage actions.
+- **People** — saved people plus the personal tasks you share one-to-one.
+
 ## Shared lists
 
 - **My tasks** is always private to the signed-in account.
@@ -88,9 +98,9 @@ npm run preview    # Preview the production build (run the API separately)
 Personal shared tasks are deliberately separate from shared lists. They are for things you and one other person each need to do (for example, picking something up), not for work owned by a team.
 
 - In **My tasks**, expand **Details** and enter a username or email in **Share with**. Saved people appear in the field's suggestions.
-- The task appears in your list immediately with **Waiting for @person to accept**. The other person sees it only after accepting from the **Shared** button in the header; until then they have no task and no badge.
+- The task appears in your list immediately with **Waiting for @person to accept**. The other person sees it only after accepting from the **People** section; until then they have no task and no badge.
 - Sharing saves the recipient to **Saved people** by default. Uncheck **Save to people** if you don't want that. Accepting also saves the sender to the recipient's people.
-- **Saved people** in the sidebar manages shortcuts for usernames and emails. You can still share with an account you haven't saved.
+- **Saved people** in the **People** section manages shortcuts for usernames and emails. You can still share with an account you haven't saved.
 - Each person's checkbox, progress, and completion history are independent. The shared badge says whether the other person still has their copy to do, has finished it, or declined/removed it.
 - Editing offers **Only my list** and **Both people's lists**. The default is **Only my list**, so changing a detail never silently changes someone else's task. Choosing both applies the title, description, deadline, and priority to both copies; completion is never copied.
 - Deleting asks what to remove first. The sender can choose **Only my list** (the default), which removes their copy and ends the share while the other person keeps their own copy as an independent task, or **Both people's lists**, which removes both copies and the share entirely. The recipient can only remove their own copy; that does not delete the sender's task.
@@ -101,19 +111,22 @@ Personal shared tasks are deliberately separate from shared lists. They are for 
 
 ```text
 src/
-  App.tsx                    Main application, task logic, list switching, session handling
+  App.tsx                    Section routing, task logic, list switching, session handling
   main.tsx                   React entry point
   styles.css                 Full design and responsive layout
   components/
     AuthScreen.tsx           Username/email sign-in and registration form
+    DashboardView.tsx        Overview page with stats, deadlines, recent finishes, and team summary
     DeleteSharedDialog.tsx   Confirmation for removing one or both copies of a shared task
-    HistoryDialog.tsx        Completion history with full task snapshots and step timelines
+    HistoryDialog.tsx        History page or dialog with full task snapshots and step timelines
     Icons.tsx                Shared SVG icons
-    PeopleDialog.tsx         Manage saved people for personal sharing
+    PageHeader.tsx           Section title, list switcher, and page-level actions
+    PeopleDialog.tsx         Saved people page or dialog for personal sharing
     ProfileDialog.tsx        Account details, activity counts, theme, and sign-out
-    SharedTasksDialog.tsx    Review incoming requests and outgoing shared tasks
+    SharedTasksDialog.tsx    Shared tasks page or dialog for incoming requests and outgoing shares
     SpaceDialog.tsx          Create teams, invite members, and review join requests
     TaskItem.tsx             Task row with shared status, assignment, progress, and activity
+    TeamsView.tsx            Shared list cards with members, requests, and open/manage actions
     ThemeSwitch.tsx          Header control for light, dark, and system themes
   lib/
     api.ts                   Auth, team, contact, shared-task, and data API client

@@ -16,9 +16,10 @@ import { CheckIcon, CloseIcon, ShareIcon, TrashIcon } from "./Icons";
 interface SharedTasksDialogProps {
   incoming: SharedTaskRequest[];
   outgoing: SharedTaskRequest[];
-  onClose: () => void;
+  onClose?: () => void;
   onChange: () => void;
   onRequestDelete: (request: SharedTaskRequest) => void;
+  inline?: boolean;
 }
 
 export default function SharedTasksDialog({
@@ -27,6 +28,7 @@ export default function SharedTasksDialog({
   onClose,
   onChange,
   onRequestDelete,
+  inline = false,
 }: SharedTasksDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -37,6 +39,8 @@ export default function SharedTasksDialog({
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
+    if (inline) return;
+
     const dialog = dialogRef.current;
     if (!dialog) return;
 
@@ -54,10 +58,10 @@ export default function SharedTasksDialog({
       if (dialog.open) dialog.close();
       previousFocusRef.current?.focus({ preventScroll: true });
     };
-  }, []);
+  }, [inline]);
 
   function handleBackdropClick(event: MouseEvent<HTMLDialogElement>) {
-    if (event.target === dialogRef.current) onClose();
+    if (event.target === dialogRef.current) onClose?.();
   }
 
   async function runAction(
@@ -162,28 +166,18 @@ export default function SharedTasksDialog({
     );
   }
 
-  return (
-    <dialog
-      className="history-dialog shared-dialog"
-      ref={dialogRef}
-      onClick={handleBackdropClick}
-      aria-labelledby="sharedTitle"
-      aria-describedby="sharedSubtitle"
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
-      <section className="history-panel shared-panel">
-        <header className="history-panel__header">
-          <div>
-            <p className="eyebrow">Personal, not team</p>
-            <h2 id="sharedTitle">Shared tasks</h2>
-            <p className="history-panel__subtitle" id="sharedSubtitle">
-              Each person gets the task in their own todo list and checks it off
-              independently.
-            </p>
-          </div>
+  const content = (
+    <>
+      <header className="history-panel__header">
+        <div>
+          <p className="eyebrow">Personal, not team</p>
+          <h2 id="sharedTitle">Shared tasks</h2>
+          <p className="history-panel__subtitle" id="sharedSubtitle">
+            Each person gets the task in their own todo list and checks it off
+            independently.
+          </p>
+        </div>
+        {!inline && (
           <button
             className="icon-btn"
             type="button"
@@ -193,55 +187,79 @@ export default function SharedTasksDialog({
           >
             <CloseIcon />
           </button>
-        </header>
+        )}
+      </header>
 
-        <div className="history-panel__body shared-panel__body">
-          <div className="shared-section">
-            <div className="shared-section__head">
-              <h3>Requests for you</h3>
-              <span className="shared-section__count">{incoming.length}</span>
-            </div>
-            {incoming.length === 0 ? (
-              <p className="shared-empty">
-                Nothing waiting. When someone shares a personal task with you,
-                it will appear here first.
-              </p>
-            ) : (
-              <ul className="shared-request-list">
-                {incoming.map((request) => renderRequest(request, "incoming"))}
-              </ul>
-            )}
+      <div className="history-panel__body shared-panel__body">
+        <div className="shared-section">
+          <div className="shared-section__head">
+            <h3>Requests for you</h3>
+            <span className="shared-section__count">{incoming.length}</span>
           </div>
-
-          <div className="shared-section">
-            <div className="shared-section__head">
-              <h3>You shared</h3>
-              <span className="shared-section__count">{outgoing.length}</span>
-            </div>
-            {outgoing.length === 0 ? (
-              <p className="shared-empty">
-                Open a personal task&apos;s details and add someone to share it.
-              </p>
-            ) : (
-              <ul className="shared-request-list">
-                {outgoing.map((request) => renderRequest(request, "outgoing"))}
-              </ul>
-            )}
-          </div>
-
-          {notice && (
-            <p className="shared-notice" role="status">
-              <ShareIcon />
-              {notice}
+          {incoming.length === 0 ? (
+            <p className="shared-empty">
+              Nothing waiting. When someone shares a personal task with you,
+              it will appear here first.
             </p>
-          )}
-          {error && (
-            <p className="shared-error" role="alert">
-              {error}
-            </p>
+          ) : (
+            <ul className="shared-request-list">
+              {incoming.map((request) => renderRequest(request, "incoming"))}
+            </ul>
           )}
         </div>
+
+        <div className="shared-section">
+          <div className="shared-section__head">
+            <h3>You shared</h3>
+            <span className="shared-section__count">{outgoing.length}</span>
+          </div>
+          {outgoing.length === 0 ? (
+            <p className="shared-empty">
+              Open a personal task&apos;s details and add someone to share it.
+            </p>
+          ) : (
+            <ul className="shared-request-list">
+              {outgoing.map((request) => renderRequest(request, "outgoing"))}
+            </ul>
+          )}
+        </div>
+
+        {notice && (
+          <p className="shared-notice" role="status">
+            <ShareIcon />
+            {notice}
+          </p>
+        )}
+        {error && (
+          <p className="shared-error" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+    </>
+  );
+
+  if (inline) {
+    return (
+      <section className="history-panel shared-panel shared-panel--inline">
+        {content}
       </section>
+    );
+  }
+
+  return (
+    <dialog
+      className="history-dialog shared-dialog"
+      ref={dialogRef}
+      onClick={handleBackdropClick}
+      aria-labelledby="sharedTitle"
+      aria-describedby="sharedSubtitle"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose?.();
+      }}
+    >
+      <section className="history-panel shared-panel">{content}</section>
     </dialog>
   );
 }

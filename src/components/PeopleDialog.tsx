@@ -15,9 +15,10 @@ import { CloseIcon, PersonIcon } from "./Icons";
 
 interface PeopleDialogProps {
   contacts: SpaceMember[];
-  onClose: () => void;
+  onClose?: () => void;
   onAdded: (contact: SpaceMember) => void;
   onRemoved: (contactId: string) => void;
+  inline?: boolean;
 }
 
 export default function PeopleDialog({
@@ -25,6 +26,7 @@ export default function PeopleDialog({
   onClose,
   onAdded,
   onRemoved,
+  inline = false,
 }: PeopleDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -36,6 +38,8 @@ export default function PeopleDialog({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    if (inline) return;
+
     const dialog = dialogRef.current;
     if (!dialog) return;
 
@@ -53,10 +57,10 @@ export default function PeopleDialog({
       if (dialog.open) dialog.close();
       previousFocusRef.current?.focus({ preventScroll: true });
     };
-  }, []);
+  }, [inline]);
 
   function handleBackdropClick(event: MouseEvent<HTMLDialogElement>) {
-    if (event.target === dialogRef.current) onClose();
+    if (event.target === dialogRef.current) onClose?.();
   }
 
   async function handleAdd(event: FormEvent<HTMLFormElement>) {
@@ -111,28 +115,18 @@ export default function PeopleDialog({
     }
   }
 
-  return (
-    <dialog
-      className="history-dialog people-dialog"
-      ref={dialogRef}
-      onClick={handleBackdropClick}
-      aria-labelledby="peopleTitle"
-      aria-describedby="peopleSubtitle"
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-    >
-      <section className="history-panel people-panel">
-        <header className="history-panel__header">
-          <div>
-            <p className="eyebrow">Personal sharing</p>
-            <h2 id="peopleTitle">Saved people</h2>
-            <p className="history-panel__subtitle" id="peopleSubtitle">
-              Keep the people you share tasks with close at hand. You can still
-              share with any other Tally account by username or email.
-            </p>
-          </div>
+  const content = (
+    <>
+      <header className="history-panel__header">
+        <div>
+          <p className="eyebrow">Personal sharing</p>
+          <h2 id="peopleTitle">Saved people</h2>
+          <p className="history-panel__subtitle" id="peopleSubtitle">
+            Keep the people you share tasks with close at hand. You can still
+            share with any other Tally account by username or email.
+          </p>
+        </div>
+        {!inline && (
           <button
             className="icon-btn"
             type="button"
@@ -142,81 +136,105 @@ export default function PeopleDialog({
           >
             <CloseIcon />
           </button>
-        </header>
+        )}
+      </header>
 
-        <div className="history-panel__body people-panel__body">
-          {contacts.length === 0 ? (
-            <p className="people-empty">
-              No saved people yet. Add someone below, or share a task with them
-              and choose to save them automatically.
-            </p>
-          ) : (
-            <ul className="people-list">
-              {contacts.map((contact) => (
-                <li className="person" key={contact.id}>
-                  <span className="person__avatar" aria-hidden="true">
-                    {contact.username.charAt(0).toUpperCase()}
-                  </span>
-                  <span className="person__identity">
-                    <span className="person__name">@{contact.username}</span>
-                    {contact.email && (
-                      <span className="person__email">{contact.email}</span>
-                    )}
-                  </span>
-                  <button
-                    className="person__remove"
-                    type="button"
-                    onClick={() => handleRemove(contact)}
-                    disabled={busy}
-                    aria-label={`Remove @${contact.username} from saved people`}
-                  >
-                    <CloseIcon />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <form className="people-add" onSubmit={handleAdd} noValidate>
-            <label className="field">
-              <span className="field__label">Add by username or email</span>
-              <span className="people-add__row">
-                <input
-                  className="field__input"
-                  type="text"
-                  value={identifier}
-                  onChange={(event) => {
-                    setIdentifier(event.target.value);
-                    if (error) setError("");
-                    if (notice) setNotice("");
-                  }}
-                  maxLength={254}
-                  placeholder="username or name@example.com"
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
+      <div className="history-panel__body people-panel__body">
+        {contacts.length === 0 ? (
+          <p className="people-empty">
+            No saved people yet. Add someone below, or share a task with them
+            and choose to save them automatically.
+          </p>
+        ) : (
+          <ul className="people-list">
+            {contacts.map((contact) => (
+              <li className="person" key={contact.id}>
+                <span className="person__avatar" aria-hidden="true">
+                  {contact.username.charAt(0).toUpperCase()}
+                </span>
+                <span className="person__identity">
+                  <span className="person__name">@{contact.username}</span>
+                  {contact.email && (
+                    <span className="person__email">{contact.email}</span>
+                  )}
+                </span>
+                <button
+                  className="person__remove"
+                  type="button"
+                  onClick={() => handleRemove(contact)}
                   disabled={busy}
-                />
-                <button className="btn-save" type="submit" disabled={busy}>
-                  <PersonIcon />
-                  {busy ? "Saving…" : "Save person"}
+                  aria-label={`Remove @${contact.username} from saved people`}
+                >
+                  <CloseIcon />
                 </button>
-              </span>
-            </label>
-          </form>
+              </li>
+            ))}
+          </ul>
+        )}
 
-          {notice && (
-            <p className="people-notice" role="status">
-              {notice}
-            </p>
-          )}
-          {error && (
-            <p className="people-error" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
+        <form className="people-add" onSubmit={handleAdd} noValidate>
+          <label className="field">
+            <span className="field__label">Add by username or email</span>
+            <span className="people-add__row">
+              <input
+                className="field__input"
+                type="text"
+                value={identifier}
+                onChange={(event) => {
+                  setIdentifier(event.target.value);
+                  if (error) setError("");
+                  if (notice) setNotice("");
+                }}
+                maxLength={254}
+                placeholder="username or name@example.com"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                disabled={busy}
+              />
+              <button className="btn-save" type="submit" disabled={busy}>
+                <PersonIcon />
+                {busy ? "Saving…" : "Save person"}
+              </button>
+            </span>
+          </label>
+        </form>
+
+        {notice && (
+          <p className="people-notice" role="status">
+            {notice}
+          </p>
+        )}
+        {error && (
+          <p className="people-error" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+    </>
+  );
+
+  if (inline) {
+    return (
+      <section className="history-panel people-panel people-panel--inline">
+        {content}
       </section>
+    );
+  }
+
+  return (
+    <dialog
+      className="history-dialog people-dialog"
+      ref={dialogRef}
+      onClick={handleBackdropClick}
+      aria-labelledby="peopleTitle"
+      aria-describedby="peopleSubtitle"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose?.();
+      }}
+    >
+      <section className="history-panel people-panel">{content}</section>
     </dialog>
   );
 }
