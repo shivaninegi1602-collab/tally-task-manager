@@ -354,6 +354,26 @@ export function TasksIcon({ className }: IconProps) {
   );
 }
 
+export function RepeatIcon({ className }: IconProps) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M17 3.5 20.5 7 17 10.5" />
+      <path d="M3.5 11V9.2A2.2 2.2 0 0 1 5.7 7h14.3" />
+      <path d="M7 20.5 3.5 17 7 13.5" />
+      <path d="M20.5 13v1.8a2.2 2.2 0 0 1-2.2 2.2H4" />
+    </svg>
+  );
+}
+
 export function MonitorIcon({ className }: IconProps) {
   return (
     <svg

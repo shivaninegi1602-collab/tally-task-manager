@@ -131,7 +131,9 @@ export default function DashboardView({
     [stats.open],
   );
 
-  const recent = history.slice(0, 4);
+  const recent = history
+    .filter((entry) => entry.outcome !== "missed")
+    .slice(0, 4);
   const listName = space ? space.name : "My tasks";
   const openLabel = `${stats.open.length} open ${
     stats.open.length === 1 ? "task" : "tasks"
@@ -198,7 +200,7 @@ export default function DashboardView({
         <article className="dash-stat is-history">
           <span className="dash-stat__label">History</span>
           <strong>{history.length}</strong>
-          <span className="dash-stat__hint">Saved completions</span>
+          <span className="dash-stat__hint">Finishes and misses</span>
         </article>
       </div>
 

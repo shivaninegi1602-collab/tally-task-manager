@@ -15,7 +15,9 @@ export type ActivityType =
   | "assigned"
   | "edited"
   | "completed"
-  | "reopened";
+  | "reopened"
+  | "missed"
+  | "recurred";
 
 /** One step in a task's life, used to show progress over time. */
 export interface TaskActivity {
@@ -36,6 +38,19 @@ export type TaskPriority = Priority | null;
  * not before it.
  */
 export type TaskTiming = "deadline" | "scheduled";
+/**
+ * A repeating task comes back on a fixed calendar interval. The next
+ * occurrence starts when the current one's next time arrives; whichever is
+ * still open then moves to history as missed.
+ */
+export type RepeatUnit = "day" | "week" | "month";
+export interface TaskRepeat {
+  /** Interval length, at least 1. */
+  every: number;
+  unit: RepeatUnit;
+}
+/** Whether a history entry was finished or passed by without being done. */
+export type HistoryOutcome = "completed" | "missed";
 export type SharedTaskStatus = "pending" | "active" | "declined";
 export type SharedEditScope = "mine" | "both";
 export type SharedDeleteScope = "mine" | "all";
@@ -75,6 +90,8 @@ export interface Task {
   deadline: string | null;
   /** Whether the time above is a deadline or a scheduled "do at" moment. */
   timing: TaskTiming;
+  /** Repeating interval, or null for a one-off task. */
+  repeat: TaskRepeat | null;
   priority: TaskPriority;
   progress: number;
   progressNotes: ProgressNote[];
@@ -98,6 +115,7 @@ export interface TaskDraft {
   description: string;
   deadline: string | null;
   timing: TaskTiming;
+  repeat: TaskRepeat | null;
   priority: TaskPriority;
 }
 
@@ -111,6 +129,10 @@ export interface HistoryEntry {
   deadline: string | null;
   /** Whether that snapshot was a deadline or a scheduled time. */
   timing: TaskTiming;
+  /** Repeating interval snapshot, when the task repeats. */
+  repeat: TaskRepeat | null;
+  /** Whether this entry was completed or missed. */
+  outcome: HistoryOutcome;
   /** Priority snapshot taken when the task was completed. */
   priority: TaskPriority;
   progress: number;
@@ -140,6 +162,14 @@ export const MAX_ACTIVITY = 300;
 /** Tasks start without a priority; it can be added or changed later. */
 export const DEFAULT_PRIORITY: TaskPriority = null;
 export const NO_PRIORITY_LABEL = "No priority";
+export const REPEAT_UNITS: readonly RepeatUnit[] = ["day", "week", "month"];
+export const REPEAT_UNIT_LABELS: Record<RepeatUnit, string> = {
+  day: "days",
+  week: "weeks",
+  month: "months",
+};
+export const MIN_REPEAT_EVERY = 1;
+export const MAX_REPEAT_EVERY = 99;
 export const PRIORITIES: readonly Priority[] = [
   "low",
   "medium",
@@ -162,6 +192,8 @@ const ACTIVITY_TYPES: ReadonlySet<ActivityType> = new Set([
   "edited",
   "completed",
   "reopened",
+  "missed",
+  "recurred",
 ]);
 
 /** Old browser-storage keys, read once so existing data is not lost. */
@@ -201,6 +233,34 @@ export function parseTiming(value: unknown): TaskTiming {
   return value === "scheduled" ? "scheduled" : DEFAULT_TIMING;
 }
 
+/** Missing or malformed data means the task does not repeat. */
+export function parseRepeat(value: unknown): TaskRepeat | null {
+  if (!isRecord(value)) return null;
+
+  const rawEvery = finiteNumber(value.every);
+  if (rawEvery === null) return null;
+
+  const every = Math.round(rawEvery);
+  if (every < MIN_REPEAT_EVERY) return null;
+
+  const unit =
+    value.unit === "day" || value.unit === "week" || value.unit === "month"
+      ? value.unit
+      : null;
+  if (!unit) return null;
+
+  return { every: Math.min(MAX_REPEAT_EVERY, every), unit };
+}
+
+/** Mirrors the repeat rule in human words, such as `Every 7 days`. */
+export function describeRepeat(repeat: TaskRepeat | null): string {
+  if (!repeat) return "";
+  const unit = REPEAT_UNIT_LABELS[repeat.unit];
+  return repeat.every === 1
+    ? `Every ${unit.slice(0, -1)}`
+    : `Every ${repeat.every} ${unit}`;
+}
+
 export function createId(): string {
   if (window.crypto && typeof window.crypto.randomUUID === "function") {
     return window.crypto.randomUUID();
@@ -224,6 +284,10 @@ function defaultActivityMessage(type: ActivityType, progress: number): string {
       return "Completed the task";
     case "reopened":
       return "Reopened the task";
+    case "missed":
+      return "Missed this occurrence";
+    case "recurred":
+      return "Next occurrence started";
     case "note":
       return `Progress note at ${progress}%`;
     default:
@@ -484,6 +548,7 @@ export function parseTasks(value: unknown): Task[] {
       description,
       deadline: normalizeDeadline(item.deadline),
       timing: parseTiming(item.timing),
+      repeat: parseRepeat(item.repeat),
       priority: parsePriority(item.priority),
       progress,
       progressNotes: progressNotes.slice(0, MAX_PROGRESS_NOTES),
@@ -563,6 +628,8 @@ export function parseHistory(value: unknown): HistoryEntry[] {
       description,
       deadline: normalizeDeadline(item.deadline),
       timing: parseTiming(item.timing),
+      repeat: parseRepeat(item.repeat),
+      outcome: item.outcome === "missed" ? "missed" : "completed",
       priority: parsePriority(item.priority),
       progress: clampProgress(finiteNumber(item.progress) ?? 100),
       activity,
@@ -585,7 +652,7 @@ export function parseHistory(value: unknown): HistoryEntry[] {
 export function createInitialHistory(tasks: Task[]): HistoryEntry[] {
   return tasks
     .filter((task) => task.completed)
-    .map((task) => {
+    .map((task): HistoryEntry => {
       const completedAt = task.completedAt || task.createdAt || Date.now();
       const activity =
         task.activity.length > 0
@@ -608,6 +675,8 @@ export function createInitialHistory(tasks: Task[]): HistoryEntry[] {
         description: task.description,
         deadline: task.deadline,
         timing: task.timing,
+        repeat: task.repeat,
+        outcome: "completed",
         priority: task.priority,
         progress: 100,
         activity,
@@ -905,6 +974,163 @@ export function formatLateness(
   if (difference <= 0) return null;
 
   return `${formatDuration(difference)} late`;
+}
+
+/* ---------- Repeating tasks ---------- */
+
+/** Formats a local date the same way task times are stored. */
+export function formatTaskTime(date: Date): string {
+  return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate(),
+  )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** The next start, keeping the same clock time and clamping short months. */
+function shiftOccurrence(date: Date, repeat: TaskRepeat): Date {
+  const every = Math.max(MIN_REPEAT_EVERY, repeat.every);
+
+  if (repeat.unit === "month") {
+    const targetMonth = date.getMonth() + every;
+    const year = date.getFullYear() + Math.floor(targetMonth / 12);
+    const month = ((targetMonth % 12) + 12) % 12;
+    const lastDay = new Date(year, month + 1, 0).getDate();
+    return new Date(
+      year,
+      month,
+      Math.min(date.getDate(), lastDay),
+      date.getHours(),
+      date.getMinutes(),
+      0,
+      0,
+    );
+  }
+
+  const days = repeat.unit === "week" ? every * 7 : every;
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate() + days,
+    date.getHours(),
+    date.getMinutes(),
+    0,
+    0,
+  );
+}
+
+export interface RecurringRollover {
+  tasks: Task[];
+  /** Missed occurrences, newest first. */
+  history: HistoryEntry[];
+}
+
+/**
+ * Moves repeating tasks forward to the occurrence current at `now`.
+ *
+ * An occurrence ends when the next one is due to start. If it was completed,
+ * its completion is already in history; if not, a `missed` entry is written
+ * so nothing silently disappears. The task itself resets to the new
+ * occurrence (open, 0%, no notes) and keeps its repeat interval.
+ */
+export function rolloverRecurringTasks(
+  tasks: Task[],
+  now: number,
+  actor: { userId: string | null; username: string | null },
+): RecurringRollover | null {
+  const missed: HistoryEntry[] = [];
+  let changed = false;
+
+  const nextTasks = tasks.map((task) => {
+    if (!task.repeat || !task.deadline) return task;
+
+    const first = parseDeadlineDate(task.deadline);
+    if (!first) return task;
+
+    let occurrence = first;
+    let completed = task.completed;
+    let completedAt = task.completedAt;
+    let progress = task.progress;
+    let progressNotes = task.progressNotes;
+    let activity = task.activity;
+    let advanced = false;
+    let guard = 0;
+
+    // A missed occurrence is recorded for every interval that has fully
+    // elapsed. The guard keeps a very stale task from blocking the UI.
+    while (guard < MAX_HISTORY) {
+      const next = shiftOccurrence(occurrence, task.repeat);
+      const nextTime = next.getTime();
+      if (nextTime > now) break;
+
+      if (!completed) {
+        const miss = createActivity({
+          type: "missed",
+          progress,
+          message: "Missed this occurrence",
+          createdAt: nextTime,
+          userId: actor.userId,
+          username: actor.username,
+        });
+
+        missed.push({
+          id: createId(),
+          taskId: task.id,
+          text: task.text,
+          description: task.description,
+          deadline: formatTaskTime(occurrence),
+          timing: task.timing,
+          repeat: task.repeat,
+          outcome: "missed",
+          priority: task.priority,
+          progress,
+          activity: appendActivity(activity, miss),
+          completedAt: nextTime,
+          userId: null,
+          username: null,
+          createdBy: task.createdBy,
+          createdByName: task.createdByName,
+          assignedTo: task.assignedTo,
+          assignedToName: task.assignedToName,
+          shared: task.shared ?? null,
+        });
+      }
+
+      occurrence = next;
+      completed = false;
+      completedAt = null;
+      progress = 0;
+      progressNotes = [];
+      activity = [
+        createActivity({
+          type: "recurred",
+          progress: 0,
+          message: "Next occurrence started",
+          createdAt: nextTime,
+          userId: actor.userId,
+          username: actor.username,
+        }),
+      ];
+      advanced = true;
+      guard += 1;
+    }
+
+    if (!advanced) return task;
+
+    changed = true;
+    return {
+      ...task,
+      deadline: formatTaskTime(occurrence),
+      completed,
+      completedAt,
+      progress,
+      progressNotes,
+      activity,
+    };
+  });
+
+  if (!changed) return null;
+
+  missed.sort((a, b) => b.completedAt - a.completedAt);
+  return { tasks: nextTasks, history: missed };
 }
 
 

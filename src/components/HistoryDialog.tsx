@@ -5,6 +5,7 @@ import {
   type MouseEvent,
 } from "react";
 import {
+  describeRepeat,
   describeTiming,
   formatHistoryDate,
   formatLateness,
@@ -12,7 +13,7 @@ import {
   PRIORITY_LABELS,
   type HistoryEntry,
 } from "../lib/storage";
-import { CheckIcon, ClockIcon, CloseIcon } from "./Icons";
+import { CheckIcon, ClockIcon, CloseIcon, RepeatIcon } from "./Icons";
 
 interface HistoryDialogProps {
   history: HistoryEntry[];
@@ -100,8 +101,8 @@ export default function HistoryDialog({
             <h2 id="historyTitle">Completion history</h2>
             <p className="history-panel__subtitle" id="historySubtitle">
               {showAuthors
-                ? "Every finished task in this shared list is saved with its full progress trail."
-                : "Every task you finish is saved with its full progress trail."}
+                ? "Every finished task and missed repeat in this shared list is saved with its full trail."
+                : "Every task you finish and every repeat that passes is saved with its full trail."}
             </p>
           </div>
           <button
@@ -121,8 +122,9 @@ export default function HistoryDialog({
           {history.map((entry) => {
             const completedDate = new Date(entry.completedAt);
             const validDate = !Number.isNaN(completedDate.getTime());
+            const missed = entry.outcome === "missed";
             const lateLabel =
-              entry.timing === "deadline"
+              !missed && entry.timing === "deadline"
                 ? formatLateness(entry.deadline, entry.completedAt)
                 : null;
             const timingInfo = describeTiming(
@@ -138,8 +140,13 @@ export default function HistoryDialog({
                 className={`history-item${expanded ? " is-open" : ""}`}
                 key={entry.id}
               >
-                <span className="history-item__check" aria-hidden="true">
-                  <CheckIcon />
+                <span
+                  className={`history-item__check${
+                    missed ? " is-missed" : ""
+                  }`}
+                  aria-hidden="true"
+                >
+                  {missed ? <ClockIcon /> : <CheckIcon />}
                 </span>
                 <div className="history-item__body">
                   <p className="history-item__text">{entry.text}</p>
@@ -171,6 +178,14 @@ export default function HistoryDialog({
                         title={`Completed ${lateLabel} after the deadline`}
                       >
                         {lateLabel}
+                      </span>
+                    )}
+                    {missed && (
+                      <span
+                        className="history-item__missed"
+                        title="This occurrence passed without being completed."
+                      >
+                        Missed
                       </span>
                     )}
                   </div>
@@ -224,6 +239,15 @@ export default function HistoryDialog({
                               : NO_PRIORITY_LABEL}
                           </dd>
                         </div>
+                        {entry.repeat && (
+                          <div>
+                            <dt>Repeats</dt>
+                            <dd>
+                              <RepeatIcon className="history-fact__icon" />
+                              {describeRepeat(entry.repeat)}
+                            </dd>
+                          </div>
+                        )}
                         <div>
                           <dt>Added by</dt>
                           <dd>
@@ -241,9 +265,13 @@ export default function HistoryDialog({
                           </dd>
                         </div>
                         <div>
-                          <dt>Completed by</dt>
+                          <dt>{missed ? "Outcome" : "Completed by"}</dt>
                           <dd>
-                            {entry.username ? `@${entry.username}` : "Unknown"}
+                            {missed
+                              ? "Not completed"
+                              : entry.username
+                                ? `@${entry.username}`
+                                : "Unknown"}
                           </dd>
                         </div>
                       </dl>
@@ -312,9 +340,9 @@ export default function HistoryDialog({
           <span className="history-empty__art" aria-hidden="true">
             <ClockIcon />
           </span>
-          <p className="history-empty__title">No finishes yet</p>
+          <p className="history-empty__title">Nothing archived yet</p>
           <p className="history-empty__text">
-            Complete a task and it will be saved here.
+            Finish a task or let a repeat pass and it will be saved here.
           </p>
         </div>
       </div>
@@ -322,9 +350,9 @@ export default function HistoryDialog({
       <footer className="history-panel__footer">
         <p className="history-meta">
           {history.length === 0
-            ? "No completions saved yet"
+            ? "Nothing saved yet"
             : `${history.length} ${
-                history.length === 1 ? "completion" : "completions"
+                history.length === 1 ? "entry" : "entries"
               } saved`}
         </p>
         <button

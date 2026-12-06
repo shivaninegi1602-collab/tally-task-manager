@@ -287,14 +287,46 @@ function normalizeTiming(value: unknown): "deadline" | "scheduled" {
   return value === "scheduled" ? "scheduled" : "deadline";
 }
 
+function normalizeRepeat(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value)) return null;
+
+  const rawEvery =
+    typeof value.every === "number" && Number.isFinite(value.every)
+      ? value.every
+      : Number.NaN;
+  if (!Number.isFinite(rawEvery)) return null;
+
+  const every = Math.round(rawEvery);
+  if (every < 1) return null;
+
+  const unit =
+    value.unit === "day" || value.unit === "week" || value.unit === "month"
+      ? value.unit
+      : null;
+  if (!unit) return null;
+
+  return { every: Math.min(99, every), unit };
+}
+
 function normalizeTaskRecord(value: unknown): unknown {
   return isRecord(value)
     ? {
         ...value,
         priority: normalizePriority(value.priority),
         timing: normalizeTiming(value.timing),
+        repeat: normalizeRepeat(value.repeat),
       }
     : value;
+}
+
+function normalizeHistoryRecord(value: unknown): unknown {
+  const record = normalizeTaskRecord(value);
+  return isRecord(record)
+    ? {
+        ...record,
+        outcome: record.outcome === "missed" ? "missed" : "completed",
+      }
+    : record;
 }
 
 function sanitizeState(value: unknown): TallyState {
@@ -303,7 +335,7 @@ function sanitizeState(value: unknown): TallyState {
     ? record.tasks.slice(0, MAX_TASKS).map(normalizeTaskRecord)
     : [];
   const history = Array.isArray(record.history)
-    ? record.history.slice(0, MAX_HISTORY).map(normalizeTaskRecord)
+    ? record.history.slice(0, MAX_HISTORY).map(normalizeHistoryRecord)
     : [];
 
   return { tasks, history };
@@ -1086,6 +1118,7 @@ function normalizeSharedDetails(value: unknown): Record<string, unknown> | null 
         : "",
     deadline: typeof value.deadline === "string" ? value.deadline : null,
     timing: value.timing === "scheduled" ? "scheduled" : "deadline",
+    repeat: normalizeRepeat(value.repeat),
     priority: normalizePriority(value.priority),
   };
 }

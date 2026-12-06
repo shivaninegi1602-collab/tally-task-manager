@@ -1,6 +1,6 @@
 # Tally
 
-A calm task manager built with **React, TypeScript, and Vite**. Add tasks with descriptions, deadlines or scheduled do-at times, priorities, and timed progress notes; keep a completion history that shows late finishes. Data is stored in a local JSON file through a small Node backend, so it survives closing the app or the browser.
+A calm task manager built with **React, TypeScript, and Vite**. Add tasks with descriptions, deadlines or scheduled do-at times, priorities, repeating intervals, and timed progress notes; keep a history that shows late finishes and missed repeats. Data is stored in a local JSON file through a small Node backend, so it survives closing the app or the browser.
 
 Tally has username/password accounts with an email on file, and can also sign you in with **Google**. Every account gets its own private tasks and history. **Shared lists** are for team work: everyone in one sees the same tasks, progress steps, and completion history, and a dedicated **Teams** section keeps them separate from your own tasks. For one-to-one errands that shouldn't become team work, you can also share a personal task directly with one or more Tally accounts. Each person gets their own copy in **My tasks**, with their own checkbox.
 
@@ -51,8 +51,10 @@ npm run preview    # Preview the production build (run the API separately)
 - Both people complete their own copy independently; a badge shows whether the other person has finished without changing your checkbox
 - When editing a personal shared task, choose **Only my list** (the default) or **Both people's lists**; completion always stays separate
 - Add a task with the input or by pressing **Enter**
-- Expand **Details** while adding a task to include a description, a date + time, a priority, and (as a list owner) an assignee
+- Expand **Details** while adding a task to include a description, a date + time, a repeat interval, a priority, and (as a list owner) an assignee
 - Choose the meaning of that date + time with **Due by** (a deadline) or **Do at** (a scheduled moment). A **Do at** task is marked **Planned** before its moment and **Ready** once it arrives; it is never counted as overdue
+- Set a task to repeat every N days, weeks, or months. A repeat needs a date and time to anchor its schedule, and reminders appear as a badge on the task row
+- When the next occurrence starts, the current one moves to **History** — completed if you finished it, or **Missed** if you did not — and the task resets to the new occurrence
 - Optionally give a task a priority of **Low**, **Medium**, **High**, or **Urgent**; tasks start with **No priority**, and any priority set is shown as a badge on the task row and in its saved history snapshot
 - Tasks are ordered by the nearest time first, whether that time is a deadline or a planned moment; tasks without a time follow, and completed tasks settle below the open ones. Priority is shown as a badge but does not change this order
 - Drag a task's progress slider to preview a new value; nothing is saved or logged until you press **Save progress** (or **Discard** to go back). Reaching 100% and saving completes the task
@@ -61,11 +63,11 @@ npm run preview    # Preview the production build (run the API separately)
 - Expand **Progress steps** on a task to see every update, note, assignment, completion, and reopen, with the most recent entry at the top
 - Click the checkbox to complete a task (sets progress to 100%) or reopen it; completion is written to **History** immediately
 - A finished task stays on the current list for **15 seconds** with a countdown badge, then leaves **All** and **Active** but remains available under **Done** and in **History**
-- Edit a task's title, description, time, timing mode, or priority inline with the pencil button, including clearing a priority back to **No priority**; a priority change is recorded in the progress steps
+- Edit a task's title, description, time, timing mode, repeat interval, or priority inline with the pencil button, including clearing a priority back to **No priority** and turning a repeat off; a priority or repeat change is recorded in the progress steps
 - Deadline chips show **Due today**, **Due tomorrow**, or the date and time, with overdue styling
 - Scheduled chips show **At 6:00 AM today** or the date and time, with teal **Planned** styling before the moment and amber **Ready** styling at or after it
-- Every completion is saved to the list's **History** with a timestamp; late completions of deadline tasks show how late they were
-- Expand **Task & progress** in history to see the full task snapshot (description, deadline or scheduled time, priority, creator, assignee, closer) and every progress step
+- Every completion is saved to the list's **History** with a timestamp; late completions of deadline tasks show how late they were, and lapsed repeats are saved as **Missed**
+- Expand **Task & progress** in history to see the full task snapshot (description, deadline or scheduled time, repeat interval, outcome, priority, creator, assignee, closer) and every progress step
 - History remains even if the task is deleted or cleared
 - Filter tasks by **All**, **Overdue**, **Active**, or **Done**
 - Delete individual tasks or clear all completed tasks
@@ -83,13 +85,26 @@ Every task can carry one date and time, and the **When** switch decides what tha
 - Both kinds use the same date + time picker. Switching the mode keeps the chosen time, so changing a deadline into a do-at moment (or back) is one click.
 - The list sorts both kinds by their nearest time. Scheduled tasks appear in the dashboard's **Coming up** panel while planned, and move to **Needs attention** once they are ready.
 
+## Repeating tasks
+
+Everyday items (school or work) and chores (cutting nails every 7 days) can come back on their own instead of being re-added.
+
+- While adding or editing a task, expand **Details** and turn on **Repeat**. Pick an interval such as every 1 day, every 7 days, or every 3 months. A repeating task must have a date and time, because that moment anchors the schedule; saving without one shows an inline error.
+- The current occurrence behaves like any other task: deadline or do-at, priority, notes, sharing, and the 15-second settle after completion.
+- An occurrence lasts until the next one is due to start. When that moment arrives, the previous occurrence moves to **History** automatically: a finished one keeps its completion entry, and one that was never completed is saved as **Missed**.
+- The task then resets to the new occurrence: open, 0% progress, no notes, and a **Next occurrence started** step. Several elapsed intervals are caught up at once, so a long absence does not silently lose history.
+- A finished repeating task stays completed until its next occurrence begins, then comes back ready to do again.
+- Repeats use calendar intervals: monthly repeats clamp to the last day of shorter months (for example Jan 31 → Feb 28).
+- Edit or turn off **Repeat** at any time from the task's pencil editor.
+- In shared lists and in personal shared copies, each copy rolls over independently when that list is loaded. The shared badge still reports the other person's own completion, not yours.
+
 ## Sections
 
 Tally is split into focused sections instead of one crowded home screen. On desktop they live in the left rail; on narrow screens the same links become a swipeable tab bar. The address bar keeps the current section (`#/dashboard`, `#/tasks`, and so on), so refresh and browser back/forward stay put.
 
 - **Dashboard** — the overview: completion ring, open/overdue/done/history counts, tasks that need attention, upcoming deadlines and planned tasks, recent finishes, and the current team.
 - **Tasks** — the working list with the composer, details, filters, and task rows. Switch between **My tasks** and shared lists from the header.
-- **History** — every completion for the current list, with full snapshots and progress timelines.
+- **History** — every completion and every missed repeat for the current list, with full snapshots and progress timelines.
 - **Teams** — shared list cards with members, pending requests, open-tasks, and manage actions.
 - **People** — saved people plus the personal tasks you share with them.
 
@@ -142,7 +157,7 @@ src/
     ThemeSwitch.tsx          Header control for light, dark, and system themes
   lib/
     api.ts                   Auth, team, contact, shared-task, and data API client
-    storage.ts               Task/activity/history types, shared-task parsing, and migration
+    storage.ts               Task/activity/history types, recurrence rollover, shared-task parsing, and migration
     theme.ts                 Theme resolution, caching, and system-theme watching
 server/
   index.ts                   Auth, shared lists, personal shares, JSON storage, and optional static server
@@ -191,9 +206,9 @@ How it behaves:
 - Personal tasks and history live in `states[userId]`, so personal data is fully isolated
 - Shared lists live in `spaces` (with pending `requests`), and their tasks/history live in `spaceStates[spaceId]`
 - Saved people live in `contacts`; personal shares live in `sharedTaskRequests`, with one record per recipient and an immutable task id that groups them so every copy in a share stays in sync
-- Tasks keep an optional `priority` (`low`, `medium`, `high`, `urgent`, or `null`), a chronological `activity` log (created, progress, note, assigned, edited, completed, reopened), and their current assignee
+- Tasks keep an optional `priority` (`low`, `medium`, `high`, `urgent`, or `null`), an optional `repeat` (`{ every, unit }` or `null`), a chronological `activity` log (created, progress, note, assigned, edited, completed, reopened, missed, recurred), and their current assignee
 - A personal shared task adds a `shared` block with the viewer's own `requestId`, every grouped `requestIds`, each person's acceptance/completion state, and whether the local copy is the owner's or recipient's
-- Each history entry stores a full task snapshot, including its priority, and a copy of the activity timeline at the moment it was completed
+- Each history entry stores a full task snapshot, including its priority, repeat interval, and `outcome` (`completed` or `missed`), plus a copy of the activity timeline at the moment it was archived
 
 ## Storage
 
@@ -223,4 +238,4 @@ How it behaves:
 - A pre-account `data/tally.json` (`{ tasks, history }`) is kept as `legacy` and adopted by the first account that registers
 - Version 2 and 3 stores are upgraded automatically: each existing account gets a username derived from its email (v2), and v4 adds empty `contacts` and `sharedTaskRequests` collections without touching existing tasks or lists
 
-Everything stays on your machine. To back up all accounts, personal tasks, saved people, personal shares, and shared lists, copy `data/tally.json`. Older saved tasks are upgraded automatically with an empty description, no deadline, **no priority**, 0% progress, and no progress notes; date-only deadlines become the end of that day, and tasks saved before this feature are treated as **Due by** deadlines. Tasks saved before activity tracking get a readable timeline rebuilt from their existing progress notes, and tasks without an assignee stay unassigned.
+Everything stays on your machine. To back up all accounts, personal tasks, saved people, personal shares, and shared lists, copy `data/tally.json`. Older saved tasks are upgraded automatically with an empty description, no deadline, **no priority**, 0% progress, no progress notes, and no repeat; date-only deadlines become the end of that day, tasks saved before the timing modes are treated as **Due by** deadlines, and history entries saved before recurrence are treated as **completed**. Tasks saved before activity tracking get a readable timeline rebuilt from their existing progress notes, and tasks without an assignee stay unassigned.

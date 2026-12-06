@@ -41,8 +41,11 @@ import {
   createId,
   DEFAULT_PRIORITY,
   DEFAULT_TIMING,
+  describeRepeat,
   describeTiming,
   formatToday,
+  MAX_REPEAT_EVERY,
+  MIN_REPEAT_EVERY,
   NO_PRIORITY_LABEL,
   normalizeDeadline,
   parseDeadlineDate,
@@ -50,8 +53,12 @@ import {
   PRIORITIES,
   PRIORITY_LABELS,
   readLegacyData,
+  REPEAT_UNIT_LABELS,
+  REPEAT_UNITS,
+  rolloverRecurringTasks,
   type Filter,
   type HistoryEntry,
+  type RepeatUnit,
   type SharedDeleteScope,
   type SharedEditScope,
   type SharedTaskInfo,
@@ -60,6 +67,7 @@ import {
   type Task,
   type TaskActivity,
   type TaskDraft,
+  type TaskRepeat,
   type TaskTiming,
 } from "./lib/storage";
 import {
@@ -276,6 +284,8 @@ export default function App() {
   const [descriptionValue, setDescriptionValue] = useState("");
   const [deadlineValue, setDeadlineValue] = useState("");
   const [timingValue, setTimingValue] = useState<TaskTiming>(DEFAULT_TIMING);
+  const [repeatValue, setRepeatValue] = useState<TaskRepeat | null>(null);
+  const [repeatError, setRepeatError] = useState(false);
   const [priorityValue, setPriorityValue] = useState<TaskPriority>(DEFAULT_PRIORITY);
   const [assigneeValue, setAssigneeValue] = useState("");
   const [shareValue, setShareValue] = useState("");
@@ -439,12 +449,37 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!hasRecentCompletions) return;
-
+    // A slow tick keeps planned tasks and repeats fresh; while a finished task
+    // is still settling, tick every second so its countdown stays accurate.
     setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(
+      () => setNow(Date.now()),
+      hasRecentCompletions ? 1000 : 30_000,
+    );
     return () => window.clearInterval(timer);
   }, [hasRecentCompletions]);
+
+  // Move repeating tasks to their current occurrence and archive anything
+  // that lapsed. This runs whenever the clock ticks or a list is (re)loaded.
+  useEffect(() => {
+    if (!user || !ready || dataKey !== spaceKey) return;
+
+    const rolled = rolloverRecurringTasks(tasks, Date.now(), {
+      userId: null,
+      username: null,
+    });
+    if (!rolled) return;
+
+    setTasks(rolled.tasks);
+    if (rolled.history.length > 0) {
+      setHistory((current) =>
+        [...rolled.history, ...current]
+          .sort((a, b) => b.completedAt - a.completedAt)
+          .slice(0, MAX_HISTORY),
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [now, tasks, ready, user, dataKey, spaceKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -973,6 +1008,14 @@ export default function App() {
       return;
     }
 
+    const deadline = normalizeDeadline(deadlineValue);
+    if (repeatValue && !deadline) {
+      setRepeatError(true);
+      setDetailsOpen(true);
+      return;
+    }
+    const repeat = deadline ? repeatValue : null;
+
     const now = Date.now();
     const recipients = activeSpace
       ? []
@@ -1010,8 +1053,9 @@ export default function App() {
       id: createId(),
       text: text.slice(0, 120),
       description: descriptionValue.trim().slice(0, 600),
-      deadline: normalizeDeadline(deadlineValue),
+      deadline,
       timing: timingValue,
+      repeat,
       priority: priorityValue,
       progress: 0,
       progressNotes: [],
@@ -1042,6 +1086,8 @@ export default function App() {
     setDescriptionValue("");
     setDeadlineValue("");
     setTimingValue(DEFAULT_TIMING);
+    setRepeatValue(null);
+    setRepeatError(false);
     setPriorityValue(DEFAULT_PRIORITY);
     setAssigneeValue("");
     setShareValue("");
@@ -1171,6 +1217,8 @@ export default function App() {
         description: task.description,
         deadline: task.deadline,
         timing: task.timing,
+        repeat: task.repeat,
+        outcome: "completed",
         priority: task.priority,
         progress: 100,
         activity,
@@ -1323,6 +1371,8 @@ export default function App() {
         description: task.description,
         deadline: task.deadline,
         timing: task.timing,
+        repeat: task.repeat,
+        outcome: "completed",
         priority: task.priority,
         progress: 100,
         activity,
@@ -1382,6 +1432,15 @@ export default function App() {
       );
     }
     if (draft.priority !== task.priority) changes.push("priority");
+    if (
+      (draft.repeat?.every ?? null) !== (task.repeat?.every ?? null) ||
+      (draft.repeat?.unit ?? null) !== (task.repeat?.unit ?? null)
+    ) {
+      changes.push("repeat schedule");
+    }
+
+    // A repeat needs a time to anchor its next occurrence.
+    const repeat = draft.deadline ? draft.repeat : null;
 
     const event = createActivity({
       type: "edited",
@@ -1400,6 +1459,7 @@ export default function App() {
           ? {
               ...entry,
               ...draft,
+              repeat,
               activity: appendActivity(entry.activity, event),
             }
           : entry,
@@ -1412,7 +1472,11 @@ export default function App() {
       task.shared.requestId &&
       scope === "both"
     ) {
-      void updateSharedDetails(task.shared.requestId, draft, scope)
+      void updateSharedDetails(
+        task.shared.requestId,
+        { ...draft, repeat },
+        scope,
+      )
         .then((shared) => mergeSharedInfo(id, shared))
         .catch((error: unknown) => handleSharingError(error));
     }
@@ -1572,8 +1636,8 @@ export default function App() {
       case "history":
         return {
           eyebrow: `History · ${listName}`,
-          title: "Finished work",
-          subtitle: `Every task completed in ${listName} is saved here with its full progress trail.`,
+          title: "Past work",
+          subtitle: `Every task you finish in ${listName}, and every repeat that passes, is saved here with its full trail.`,
         };
       case "teams":
         return {
@@ -1934,9 +1998,10 @@ export default function App() {
                             type="datetime-local"
                             step={60}
                             value={deadlineValue}
-                            onChange={(event) =>
-                              setDeadlineValue(event.target.value)
-                            }
+                            onChange={(event) => {
+                              setDeadlineValue(event.target.value);
+                              if (repeatError) setRepeatError(false);
+                            }}
                             aria-label={
                               timingValue === "deadline"
                                 ? "Deadline"
@@ -1948,6 +2013,94 @@ export default function App() {
                               ? "Finish it by this moment."
                               : "Meant for this moment, not before it."}
                           </span>
+                        </div>
+
+                        <div className="field field--repeat">
+                          <span className="field__label">Repeat</span>
+                          <label className="repeat-toggle">
+                            <input
+                              type="checkbox"
+                              checked={repeatValue !== null}
+                              onChange={(event) => {
+                                setRepeatError(false);
+                                setRepeatValue(
+                                  event.target.checked
+                                    ? { every: 1, unit: "day" }
+                                    : null,
+                                );
+                              }}
+                            />
+                            <span className="repeat-toggle__text">
+                              {repeatValue
+                                ? describeRepeat(repeatValue)
+                                : "Does not repeat"}
+                            </span>
+                          </label>
+                          {repeatValue && (
+                            <div className="repeat-config">
+                              <span className="repeat-config__prefix">
+                                Every
+                              </span>
+                              <input
+                                className="field__input repeat-config__count"
+                                type="number"
+                                min={MIN_REPEAT_EVERY}
+                                max={MAX_REPEAT_EVERY}
+                                value={repeatValue.every}
+                                onChange={(event) => {
+                                  const next = Number(event.target.value);
+                                  const every = Number.isFinite(next)
+                                    ? Math.min(
+                                        MAX_REPEAT_EVERY,
+                                        Math.max(
+                                          MIN_REPEAT_EVERY,
+                                          Math.round(next),
+                                        ),
+                                      )
+                                    : MIN_REPEAT_EVERY;
+                                  setRepeatValue((current) =>
+                                    current ? { ...current, every } : current,
+                                  );
+                                }}
+                                aria-label="Repeat interval"
+                              />
+                              <select
+                                className="field__input repeat-config__unit"
+                                value={repeatValue.unit}
+                                onChange={(event) =>
+                                  setRepeatValue((current) =>
+                                    current
+                                      ? {
+                                          ...current,
+                                          unit: event.target.value as RepeatUnit,
+                                        }
+                                      : current,
+                                  )
+                                }
+                                aria-label="Repeat unit"
+                              >
+                                {REPEAT_UNITS.map((unit) => (
+                                  <option key={unit} value={unit}>
+                                    {REPEAT_UNIT_LABELS[unit]}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          <span className="field__hint">
+                            {repeatValue
+                              ? deadlineValue
+                                ? `Comes back ${describeRepeat(
+                                    repeatValue,
+                                  ).toLowerCase()}. The old occurrence moves to history when the next one begins.`
+                                : "Add a date and time so the repeat knows when to start."
+                              : "For everyday tasks like school or work, or cutting nails every 7 days."}
+                          </span>
+                          {repeatError && (
+                            <span className="field__error" role="alert">
+                              Pick a date and time for the repeat.
+                            </span>
+                          )}
                         </div>
 
                         <label className="field field--priority">

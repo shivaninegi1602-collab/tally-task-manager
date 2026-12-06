@@ -5,17 +5,24 @@ import {
   type FormEvent,
 } from "react";
 import {
+  describeRepeat,
   describeTiming,
   formatHistoryDate,
+  MAX_REPEAT_EVERY,
+  MIN_REPEAT_EVERY,
   NO_PRIORITY_LABEL,
   normalizeDeadline,
   parsePriority,
   PRIORITIES,
   PRIORITY_LABELS,
+  REPEAT_UNIT_LABELS,
+  REPEAT_UNITS,
+  type RepeatUnit,
   type SharedEditScope,
   type Task,
   type TaskDraft,
   type TaskPriority,
+  type TaskRepeat,
   type TaskTiming,
 } from "../lib/storage";
 import type { SpaceMember } from "../lib/api";
@@ -24,6 +31,7 @@ import {
   ClockIcon,
   NoteIcon,
   PencilIcon,
+  RepeatIcon,
   TrashIcon,
   UsersIcon,
 } from "./Icons";
@@ -53,6 +61,7 @@ interface DraftState {
   description: string;
   deadline: string;
   timing: TaskTiming;
+  repeat: TaskRepeat | null;
   priority: TaskPriority;
 }
 
@@ -83,9 +92,11 @@ export default function TaskItem({
     description: task.description,
     deadline: task.deadline ?? "",
     timing: task.timing,
+    repeat: task.repeat,
     priority: task.priority,
   });
   const [draftError, setDraftError] = useState(false);
+  const [draftTimeError, setDraftTimeError] = useState(false);
   const [editScope, setEditScope] = useState<SharedEditScope>("mine");
 
   // Completing, reopening, or switching tasks discards an unsaved slider draft.
@@ -172,9 +183,11 @@ export default function TaskItem({
       description: task.description,
       deadline: task.deadline ?? "",
       timing: task.timing,
+      repeat: task.repeat,
       priority: task.priority,
     });
     setDraftError(false);
+    setDraftTimeError(false);
     setEditScope("mine");
     setLogging(false);
     setEditing(true);
@@ -183,6 +196,7 @@ export default function TaskItem({
   function cancelEditing() {
     setEditing(false);
     setDraftError(false);
+    setDraftTimeError(false);
   }
 
   function handleSave(event: FormEvent<HTMLFormElement>) {
@@ -194,19 +208,27 @@ export default function TaskItem({
       return;
     }
 
+    const deadline = normalizeDeadline(draft.deadline);
+    if (draft.repeat && !deadline) {
+      setDraftTimeError(true);
+      return;
+    }
+
     onUpdate(
       task.id,
       {
         text: text.slice(0, 120),
         description: draft.description.trim().slice(0, 600),
-        deadline: normalizeDeadline(draft.deadline),
+        deadline,
         timing: draft.timing,
+        repeat: deadline ? draft.repeat : null,
         priority: draft.priority,
       },
       sharedInfo ? editScope : undefined,
     );
     setEditing(false);
     setDraftError(false);
+    setDraftTimeError(false);
   }
 
   function startLogging() {
@@ -329,6 +351,15 @@ export default function TaskItem({
             <span className="task__deadline task__deadline--empty">
               <CalendarIcon />
               {task.timing === "scheduled" ? "No time set" : "No deadline"}
+            </span>
+          )}
+          {task.repeat && (
+            <span
+              className="task__repeat"
+              title={`Repeats ${describeRepeat(task.repeat).toLowerCase()}`}
+            >
+              <RepeatIcon />
+              {describeRepeat(task.repeat)}
             </span>
           )}
           {task.completed && completionSecondsLeft !== null && (
@@ -725,12 +756,13 @@ export default function TaskItem({
                   type="datetime-local"
                   step={60}
                   value={draft.deadline}
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    setDraftTimeError(false);
                     setDraft((current) => ({
                       ...current,
                       deadline: event.target.value,
-                    }))
-                  }
+                    }));
+                  }}
                   aria-label={
                     draft.timing === "deadline"
                       ? "Deadline"
@@ -764,6 +796,89 @@ export default function TaskItem({
                   ))}
                 </select>
               </label>
+
+              <div className="field field--repeat">
+                <span className="field__label">Repeat</span>
+                <label className="repeat-toggle">
+                  <input
+                    type="checkbox"
+                    checked={draft.repeat !== null}
+                    onChange={(event) => {
+                      setDraftTimeError(false);
+                      setDraft((current) => ({
+                        ...current,
+                        repeat: event.target.checked
+                          ? { every: 1, unit: "day" }
+                          : null,
+                      }));
+                    }}
+                  />
+                  <span className="repeat-toggle__text">
+                    {draft.repeat
+                      ? describeRepeat(draft.repeat)
+                      : "Does not repeat"}
+                  </span>
+                </label>
+                {draft.repeat && (
+                  <div className="repeat-config">
+                    <span className="repeat-config__prefix">Every</span>
+                    <input
+                      className="field__input repeat-config__count"
+                      type="number"
+                      min={MIN_REPEAT_EVERY}
+                      max={MAX_REPEAT_EVERY}
+                      value={draft.repeat.every}
+                      onChange={(event) => {
+                        const next = Number(event.target.value);
+                        const every = Number.isFinite(next)
+                          ? Math.min(
+                              MAX_REPEAT_EVERY,
+                              Math.max(MIN_REPEAT_EVERY, Math.round(next)),
+                            )
+                          : MIN_REPEAT_EVERY;
+                        setDraft((current) =>
+                          current.repeat
+                            ? {
+                                ...current,
+                                repeat: { ...current.repeat, every },
+                              }
+                            : current,
+                        );
+                      }}
+                      aria-label="Repeat interval"
+                    />
+                    <select
+                      className="field__input repeat-config__unit"
+                      value={draft.repeat.unit}
+                      onChange={(event) => {
+                        const unit = event.target.value as RepeatUnit;
+                        setDraft((current) =>
+                          current.repeat
+                            ? {
+                                ...current,
+                                repeat: { ...current.repeat, unit },
+                              }
+                            : current,
+                        );
+                      }}
+                      aria-label="Repeat unit"
+                    >
+                      {REPEAT_UNITS.map((unit) => (
+                        <option key={unit} value={unit}>
+                          {REPEAT_UNIT_LABELS[unit]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <span className="field__hint">
+                  {draft.repeat
+                    ? draft.deadline
+                      ? "The next occurrence starts when this interval ends."
+                      : "Give the repeat a time to start from."
+                    : "Leave off for a one-time task."}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -793,6 +908,12 @@ export default function TaskItem({
           {draftError && (
             <p className="task-editor__error" role="alert">
               Give this task a name.
+            </p>
+          )}
+
+          {draftTimeError && (
+            <p className="task-editor__error" role="alert">
+              A repeating task needs a date and time.
             </p>
           )}
 
