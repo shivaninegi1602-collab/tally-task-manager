@@ -1212,12 +1212,47 @@ h1 {
   line-height: 1.55;
 }
 
-.field--deadline {
+.field--deadline,
+.field--timing {
   align-content: start;
 }
 
-.field--deadline .field__input {
+.field--deadline .field__input,
+.field--timing .field__input {
   max-width: 230px;
+}
+
+/* Due-by / do-at switch used in the composer and the inline task editor. */
+.timing-toggle {
+  display: inline-flex;
+  width: fit-content;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface-muted);
+}
+
+.timing-toggle__btn {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.timing-toggle__btn:hover {
+  color: var(--ink);
+}
+
+.timing-toggle__btn.is-active {
+  color: var(--accent-deep);
+  background: var(--surface-strong);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 14%, transparent);
 }
 
 .field--priority {
@@ -1600,6 +1635,16 @@ h1 {
 .task__deadline.is-soon {
   color: var(--gold);
   background: var(--gold-soft);
+}
+
+.task__deadline.is-planned {
+  color: var(--teal);
+  background: var(--teal-soft);
+}
+
+.task__deadline.is-ready {
+  color: var(--amber);
+  background: var(--amber-soft);
 }
 
 .task__deadline--empty {
@@ -3128,7 +3173,8 @@ body.is-modal-open {
     padding: 13px 6px 4px 8px;
   }
 
-  .field--deadline .field__input {
+  .field--deadline .field__input,
+  .field--timing .field__input {
     max-width: none;
   }
 
@@ -5115,6 +5161,16 @@ body:has(.app--workspace) {
   background: var(--accent-soft);
 }
 
+.dash-task.is-planned {
+  border-color: color-mix(in srgb, var(--teal) 32%, var(--line));
+  background: var(--teal-soft);
+}
+
+.dash-task.is-ready {
+  border-color: color-mix(in srgb, var(--amber) 34%, var(--line));
+  background: var(--amber-soft);
+}
+
 .dash-task__check {
   display: grid;
   flex: none;
@@ -5158,6 +5214,14 @@ body:has(.app--workspace) {
   background: var(--teal);
 }
 
+.dash-task.is-planned .dash-task__dot {
+  background: var(--teal);
+}
+
+.dash-task.is-ready .dash-task__dot {
+  background: var(--amber);
+}
+
 .dash-task__body {
   min-width: 0;
 }
@@ -5199,6 +5263,14 @@ body:has(.app--workspace) {
 
 .dash-task__when.is-later {
   color: var(--teal);
+}
+
+.dash-task__when.is-planned {
+  color: var(--teal);
+}
+
+.dash-task__when.is-ready {
+  color: var(--amber);
 }
 
 .dash-finish {

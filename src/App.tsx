@@ -40,7 +40,8 @@ import {
   createActivity,
   createId,
   DEFAULT_PRIORITY,
-  describeDeadline,
+  DEFAULT_TIMING,
+  describeTiming,
   formatToday,
   NO_PRIORITY_LABEL,
   normalizeDeadline,
@@ -59,6 +60,7 @@ import {
   type Task,
   type TaskActivity,
   type TaskDraft,
+  type TaskTiming,
 } from "./lib/storage";
 import {
   ApiError,
@@ -143,10 +145,15 @@ function completionSecondsLeft(task: Task, at: number): number | null {
 }
 
 function isTaskOverdue(task: Task): boolean {
-  return describeDeadline(task.deadline, task.completed)?.state === "overdue";
+  // Scheduled "do at" tasks are never overdue; only deadlines can pass.
+  if (task.timing === "scheduled") return false;
+  return (
+    describeTiming(task.deadline, task.timing, task.completed)?.state ===
+    "overdue"
+  );
 }
 
-/** Deadlines are stored as local `YYYY-MM-DDTHH:mm` strings. */
+/** Task times are stored as local `YYYY-MM-DDTHH:mm` strings. */
 function deadlineTimestamp(task: Task): number | null {
   if (!task.deadline) return null;
   const date = parseDeadlineDate(task.deadline);
@@ -268,6 +275,7 @@ export default function App() {
   const [inputValue, setInputValue] = useState("");
   const [descriptionValue, setDescriptionValue] = useState("");
   const [deadlineValue, setDeadlineValue] = useState("");
+  const [timingValue, setTimingValue] = useState<TaskTiming>(DEFAULT_TIMING);
   const [priorityValue, setPriorityValue] = useState<TaskPriority>(DEFAULT_PRIORITY);
   const [assigneeValue, setAssigneeValue] = useState("");
   const [shareValue, setShareValue] = useState("");
@@ -1003,6 +1011,7 @@ export default function App() {
       text: text.slice(0, 120),
       description: descriptionValue.trim().slice(0, 600),
       deadline: normalizeDeadline(deadlineValue),
+      timing: timingValue,
       priority: priorityValue,
       progress: 0,
       progressNotes: [],
@@ -1032,6 +1041,7 @@ export default function App() {
     setInputValue("");
     setDescriptionValue("");
     setDeadlineValue("");
+    setTimingValue(DEFAULT_TIMING);
     setPriorityValue(DEFAULT_PRIORITY);
     setAssigneeValue("");
     setShareValue("");
@@ -1160,6 +1170,7 @@ export default function App() {
         text: task.text,
         description: task.description,
         deadline: task.deadline,
+        timing: task.timing,
         priority: task.priority,
         progress: 100,
         activity,
@@ -1311,6 +1322,7 @@ export default function App() {
         text: task.text,
         description: task.description,
         deadline: task.deadline,
+        timing: task.timing,
         priority: task.priority,
         progress: 100,
         activity,
@@ -1361,8 +1373,13 @@ export default function App() {
     const changes: string[] = [];
     if (draft.text !== task.text) changes.push("title");
     if (draft.description !== task.description) changes.push("description");
-    if ((draft.deadline ?? null) !== (task.deadline ?? null)) {
-      changes.push("deadline");
+    if (
+      (draft.deadline ?? null) !== (task.deadline ?? null) ||
+      draft.timing !== task.timing
+    ) {
+      changes.push(
+        draft.timing === "scheduled" ? "scheduled time" : "deadline",
+      );
     }
     if (draft.priority !== task.priority) changes.push("priority");
 
@@ -1884,8 +1901,34 @@ export default function App() {
                           />
                         </label>
 
-                        <label className="field field--deadline">
-                          <span className="field__label">Deadline</span>
+                        <div className="field field--timing">
+                          <span className="field__label">When</span>
+                          <div
+                            className="timing-toggle"
+                            role="group"
+                            aria-label="Task timing"
+                          >
+                            <button
+                              className={`timing-toggle__btn${
+                                timingValue === "deadline" ? " is-active" : ""
+                              }`}
+                              type="button"
+                              aria-pressed={timingValue === "deadline"}
+                              onClick={() => setTimingValue("deadline")}
+                            >
+                              Due by
+                            </button>
+                            <button
+                              className={`timing-toggle__btn${
+                                timingValue === "scheduled" ? " is-active" : ""
+                              }`}
+                              type="button"
+                              aria-pressed={timingValue === "scheduled"}
+                              onClick={() => setTimingValue("scheduled")}
+                            >
+                              Do at
+                            </button>
+                          </div>
                           <input
                             className="field__input"
                             type="datetime-local"
@@ -1894,8 +1937,18 @@ export default function App() {
                             onChange={(event) =>
                               setDeadlineValue(event.target.value)
                             }
+                            aria-label={
+                              timingValue === "deadline"
+                                ? "Deadline"
+                                : "Time to do the task"
+                            }
                           />
-                        </label>
+                          <span className="field__hint">
+                            {timingValue === "deadline"
+                              ? "Finish it by this moment."
+                              : "Meant for this moment, not before it."}
+                          </span>
+                        </div>
 
                         <label className="field field--priority">
                           <span className="field__label">Priority</span>

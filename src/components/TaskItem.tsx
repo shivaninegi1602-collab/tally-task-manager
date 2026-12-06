@@ -5,7 +5,7 @@ import {
   type FormEvent,
 } from "react";
 import {
-  describeDeadline,
+  describeTiming,
   formatHistoryDate,
   NO_PRIORITY_LABEL,
   normalizeDeadline,
@@ -16,6 +16,7 @@ import {
   type Task,
   type TaskDraft,
   type TaskPriority,
+  type TaskTiming,
 } from "../lib/storage";
 import type { SpaceMember } from "../lib/api";
 import {
@@ -51,6 +52,7 @@ interface DraftState {
   text: string;
   description: string;
   deadline: string;
+  timing: TaskTiming;
   priority: TaskPriority;
 }
 
@@ -80,6 +82,7 @@ export default function TaskItem({
     text: task.text,
     description: task.description,
     deadline: task.deadline ?? "",
+    timing: task.timing,
     priority: task.priority,
   });
   const [draftError, setDraftError] = useState(false);
@@ -90,7 +93,11 @@ export default function TaskItem({
     setDraftProgress(null);
   }, [task.id, task.completed]);
 
-  const deadline = describeDeadline(task.deadline, task.completed);
+  const timingInfo = describeTiming(
+    task.deadline,
+    task.timing,
+    task.completed,
+  );
   const notes = task.progressNotes;
   const activity = task.activity;
   const latestNote = notes[0];
@@ -164,6 +171,7 @@ export default function TaskItem({
       text: task.text,
       description: task.description,
       deadline: task.deadline ?? "",
+      timing: task.timing,
       priority: task.priority,
     });
     setDraftError(false);
@@ -192,6 +200,7 @@ export default function TaskItem({
         text: text.slice(0, 120),
         description: draft.description.trim().slice(0, 600),
         deadline: normalizeDeadline(draft.deadline),
+        timing: draft.timing,
         priority: draft.priority,
       },
       sharedInfo ? editScope : undefined,
@@ -307,19 +316,19 @@ export default function TaskItem({
                 Unassigned
               </span>
             ))}
-          {deadline ? (
+          {timingInfo ? (
             <time
-              className={`task__deadline is-${deadline.state}`}
+              className={`task__deadline is-${timingInfo.state}`}
               dateTime={task.deadline ?? undefined}
-              title={deadline.fullLabel}
+              title={timingInfo.fullLabel}
             >
               <CalendarIcon />
-              {deadline.label}
+              {timingInfo.label}
             </time>
           ) : (
             <span className="task__deadline task__deadline--empty">
               <CalendarIcon />
-              No deadline
+              {task.timing === "scheduled" ? "No time set" : "No deadline"}
             </span>
           )}
           {task.completed && completionSecondsLeft !== null && (
@@ -673,8 +682,44 @@ export default function TaskItem({
             </label>
 
             <div className="task-editor__row">
-              <label className="field field--deadline">
-                <span className="field__label">Deadline</span>
+              <div className="field field--timing">
+                <span className="field__label">When</span>
+                <div
+                  className="timing-toggle"
+                  role="group"
+                  aria-label="Task timing"
+                >
+                  <button
+                    className={`timing-toggle__btn${
+                      draft.timing === "deadline" ? " is-active" : ""
+                    }`}
+                    type="button"
+                    aria-pressed={draft.timing === "deadline"}
+                    onClick={() =>
+                      setDraft((current) => ({
+                        ...current,
+                        timing: "deadline",
+                      }))
+                    }
+                  >
+                    Due by
+                  </button>
+                  <button
+                    className={`timing-toggle__btn${
+                      draft.timing === "scheduled" ? " is-active" : ""
+                    }`}
+                    type="button"
+                    aria-pressed={draft.timing === "scheduled"}
+                    onClick={() =>
+                      setDraft((current) => ({
+                        ...current,
+                        timing: "scheduled",
+                      }))
+                    }
+                  >
+                    Do at
+                  </button>
+                </div>
                 <input
                   className="field__input"
                   type="datetime-local"
@@ -686,8 +731,18 @@ export default function TaskItem({
                       deadline: event.target.value,
                     }))
                   }
+                  aria-label={
+                    draft.timing === "deadline"
+                      ? "Deadline"
+                      : "Time to do the task"
+                  }
                 />
-              </label>
+                <span className="field__hint">
+                  {draft.timing === "deadline"
+                    ? "Finish it by this moment."
+                    : "Meant for this moment, not before it."}
+                </span>
+              </div>
 
               <label className="field field--priority">
                 <span className="field__label">Priority</span>

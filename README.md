@@ -1,6 +1,6 @@
 # Tally
 
-A calm task manager built with **React, TypeScript, and Vite**. Add tasks with descriptions, deadlines, priorities, and timed progress notes; keep a completion history that shows late finishes. Data is stored in a local JSON file through a small Node backend, so it survives closing the app or the browser.
+A calm task manager built with **React, TypeScript, and Vite**. Add tasks with descriptions, deadlines or scheduled do-at times, priorities, and timed progress notes; keep a completion history that shows late finishes. Data is stored in a local JSON file through a small Node backend, so it survives closing the app or the browser.
 
 Tally has username/password accounts with an email on file, and can also sign you in with **Google**. Every account gets its own private tasks and history. **Shared lists** are for team work: everyone in one sees the same tasks, progress steps, and completion history, and a dedicated **Teams** section keeps them separate from your own tasks. For one-to-one errands that shouldn't become team work, you can also share a personal task directly with one or more Tally accounts. Each person gets their own copy in **My tasks**, with their own checkbox.
 
@@ -51,19 +51,21 @@ npm run preview    # Preview the production build (run the API separately)
 - Both people complete their own copy independently; a badge shows whether the other person has finished without changing your checkbox
 - When editing a personal shared task, choose **Only my list** (the default) or **Both people's lists**; completion always stays separate
 - Add a task with the input or by pressing **Enter**
-- Expand **Details** while adding a task to include a description, a date + time deadline, a priority, and (as a list owner) an assignee
+- Expand **Details** while adding a task to include a description, a date + time, a priority, and (as a list owner) an assignee
+- Choose the meaning of that date + time with **Due by** (a deadline) or **Do at** (a scheduled moment). A **Do at** task is marked **Planned** before its moment and **Ready** once it arrives; it is never counted as overdue
 - Optionally give a task a priority of **Low**, **Medium**, **High**, or **Urgent**; tasks start with **No priority**, and any priority set is shown as a badge on the task row and in its saved history snapshot
-- Tasks are ordered by the nearest deadline first; tasks without a deadline follow, and completed tasks settle below the open ones. Priority is shown as a badge but does not change this order
+- Tasks are ordered by the nearest time first, whether that time is a deadline or a planned moment; tasks without a time follow, and completed tasks settle below the open ones. Priority is shown as a badge but does not change this order
 - Drag a task's progress slider to preview a new value; nothing is saved or logged until you press **Save progress** (or **Discard** to go back). Reaching 100% and saving completes the task
 - Saved progress is a floor: the slider starts at the saved percentage and can only move forward, so a logged step cannot be undone by accident. Reopen a task to reset it
 - Use **Log progress** to update progress and note what you got done; notes are kept per task
 - Expand **Progress steps** on a task to see every update, note, assignment, completion, and reopen, with the most recent entry at the top
 - Click the checkbox to complete a task (sets progress to 100%) or reopen it; completion is written to **History** immediately
 - A finished task stays on the current list for **15 seconds** with a countdown badge, then leaves **All** and **Active** but remains available under **Done** and in **History**
-- Edit a task's title, description, deadline, or priority inline with the pencil button, including clearing a priority back to **No priority**; a priority change is recorded in the progress steps
+- Edit a task's title, description, time, timing mode, or priority inline with the pencil button, including clearing a priority back to **No priority**; a priority change is recorded in the progress steps
 - Deadline chips show **Due today**, **Due tomorrow**, or the date and time, with overdue styling
-- Every completion is saved to the list's **History** with a timestamp; late completions show how late they were
-- Expand **Task & progress** in history to see the full task snapshot (description, deadline, priority, creator, assignee, closer) and every progress step
+- Scheduled chips show **At 6:00 AM today** or the date and time, with teal **Planned** styling before the moment and amber **Ready** styling at or after it
+- Every completion is saved to the list's **History** with a timestamp; late completions of deadline tasks show how late they were
+- Expand **Task & progress** in history to see the full task snapshot (description, deadline or scheduled time, priority, creator, assignee, closer) and every progress step
 - History remains even if the task is deleted or cleared
 - Filter tasks by **All**, **Overdue**, **Active**, or **Done**
 - Delete individual tasks or clear all completed tasks
@@ -72,11 +74,20 @@ npm run preview    # Preview the production build (run the API separately)
 - Responsive layout and keyboard-accessible controls
 - Tasks, lists, and history are saved to a local JSON file by the bundled backend
 
+## Deadlines and do-at times
+
+Every task can carry one date and time, and the **When** switch decides what that time means:
+
+- **Due by** is a deadline. The task can be worked on at any point and becomes **Overdue** after the moment passes. It appears in the **Overdue** filter and the dashboard's overdue count.
+- **Do at** is a scheduled moment, such as going for a walk tomorrow at 6:00 AM. It is **Planned** until that moment (so it is visible without nagging) and **Ready** once the moment arrives. A do-at task never counts as overdue, no matter how long it waits.
+- Both kinds use the same date + time picker. Switching the mode keeps the chosen time, so changing a deadline into a do-at moment (or back) is one click.
+- The list sorts both kinds by their nearest time. Scheduled tasks appear in the dashboard's **Coming up** panel while planned, and move to **Needs attention** once they are ready.
+
 ## Sections
 
 Tally is split into focused sections instead of one crowded home screen. On desktop they live in the left rail; on narrow screens the same links become a swipeable tab bar. The address bar keeps the current section (`#/dashboard`, `#/tasks`, and so on), so refresh and browser back/forward stay put.
 
-- **Dashboard** — the overview: completion ring, open/overdue/done/history counts, tasks that need attention, upcoming deadlines, recent finishes, and the current team.
+- **Dashboard** — the overview: completion ring, open/overdue/done/history counts, tasks that need attention, upcoming deadlines and planned tasks, recent finishes, and the current team.
 - **Tasks** — the working list with the composer, details, filters, and task rows. Switch between **My tasks** and shared lists from the header.
 - **History** — every completion for the current list, with full snapshots and progress timelines.
 - **Teams** — shared list cards with members, pending requests, open-tasks, and manage actions.
@@ -102,7 +113,7 @@ Personal shared tasks are deliberately separate from shared lists. They are for 
 - Sharing saves every recipient to **Saved people** by default. Uncheck **Save to people** if you don't want that. Accepting also saves the sender to the recipient's people.
 - **Saved people** in the **People** section manages shortcuts for usernames and emails. You can still share with an account you haven't saved.
 - Each person's checkbox, progress, and completion history are independent. The shared badge lists who still has their copy to do, who has finished it, and who declined or removed it.
-- Editing offers **Only my list** and **Everyone's lists** (shown as **Both people's lists** when there is only one other person). The default is **Only my list**, so changing a detail never silently changes someone else's task. Choosing everyone applies the title, description, deadline, and priority to the owner and every accepted recipient; completion is never copied.
+- Editing offers **Only my list** and **Everyone's lists** (shown as **Both people's lists** when there is only one other person). The default is **Only my list**, so changing a detail never silently changes someone else's task. Choosing everyone applies the title, description, time, timing mode, and priority to the owner and every accepted recipient; completion is never copied.
 - Deleting asks what to remove first. The sender can choose **Only my list** (the default), which removes their copy and ends the share while each recipient keeps their own copy as an independent task, or **Everyone's lists**, which removes every copy and the share entirely. A recipient can only remove their own copy; that does not delete anyone else's task.
 - The sender can also end the whole share from **Shared tasks → You shared**, where tasks shared with several people appear as one grouped row, with the same choice before anything is removed.
 - Shared status refreshes on its own every few seconds and whenever the window regains focus, so acceptance and completion appear without a manual reload. Saving your tasks also lets the server rebuild the authoritative acceptance state, so an out-of-date tab can't undo someone else's acceptance.
@@ -117,7 +128,7 @@ src/
   styles.css                 Full design and responsive layout
   components/
     AuthScreen.tsx           Username/email sign-in and registration form
-    DashboardView.tsx        Overview page with stats, deadlines, recent finishes, and team summary
+    DashboardView.tsx        Overview page with stats, deadlines and planned tasks, recent finishes, and team summary
     DeleteSharedDialog.tsx   Confirmation for removing one or everyone's copies of a shared task
     HistoryDialog.tsx        History page or dialog with full task snapshots and step timelines
     Icons.tsx                Shared SVG icons
@@ -212,4 +223,4 @@ How it behaves:
 - A pre-account `data/tally.json` (`{ tasks, history }`) is kept as `legacy` and adopted by the first account that registers
 - Version 2 and 3 stores are upgraded automatically: each existing account gets a username derived from its email (v2), and v4 adds empty `contacts` and `sharedTaskRequests` collections without touching existing tasks or lists
 
-Everything stays on your machine. To back up all accounts, personal tasks, saved people, personal shares, and shared lists, copy `data/tally.json`. Older saved tasks are upgraded automatically with an empty description, no deadline, **no priority**, 0% progress, and no progress notes; date-only deadlines become the end of that day. Tasks saved before activity tracking get a readable timeline rebuilt from their existing progress notes, and tasks without an assignee stay unassigned.
+Everything stays on your machine. To back up all accounts, personal tasks, saved people, personal shares, and shared lists, copy `data/tally.json`. Older saved tasks are upgraded automatically with an empty description, no deadline, **no priority**, 0% progress, and no progress notes; date-only deadlines become the end of that day, and tasks saved before this feature are treated as **Due by** deadlines. Tasks saved before activity tracking get a readable timeline rebuilt from their existing progress notes, and tasks without an assignee stay unassigned.

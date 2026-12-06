@@ -5,7 +5,7 @@ import {
   type MouseEvent,
 } from "react";
 import {
-  describeDeadline,
+  describeTiming,
   formatHistoryDate,
   formatLateness,
   NO_PRIORITY_LABEL,
@@ -121,8 +121,15 @@ export default function HistoryDialog({
           {history.map((entry) => {
             const completedDate = new Date(entry.completedAt);
             const validDate = !Number.isNaN(completedDate.getTime());
-            const lateLabel = formatLateness(entry.deadline, entry.completedAt);
-            const deadlineInfo = describeDeadline(entry.deadline, true);
+            const lateLabel =
+              entry.timing === "deadline"
+                ? formatLateness(entry.deadline, entry.completedAt)
+                : null;
+            const timingInfo = describeTiming(
+              entry.deadline,
+              entry.timing,
+              true,
+            );
             const expanded = expandedId === entry.id;
             const detailsId = `history-details-${entry.id}`;
 
@@ -195,14 +202,18 @@ export default function HistoryDialog({
 
                       <dl className="history-item__facts">
                         <div>
-                          <dt>Deadline</dt>
+                          <dt>
+                            {entry.timing === "scheduled"
+                              ? "Scheduled for"
+                              : "Deadline"}
+                          </dt>
                           <dd>
-                            {deadlineInfo
-                              ? deadlineInfo.fullLabel.replace(
-                                  /^Deadline: /,
+                            {timingInfo
+                              ? timingInfo.fullLabel.replace(
+                                  /^(Deadline|Scheduled): /,
                                   "",
                                 )
-                              : "No deadline"}
+                              : "No time set"}
                           </dd>
                         </div>
                         <div>

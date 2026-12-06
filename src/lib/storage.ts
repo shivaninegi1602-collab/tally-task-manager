@@ -30,6 +30,12 @@ export interface TaskActivity {
 
 export type Priority = "low" | "medium" | "high" | "urgent";
 export type TaskPriority = Priority | null;
+/**
+ * How a task's date and time should be read. A deadline is the latest moment
+ * to finish something; a scheduled task is meant to be done at that moment,
+ * not before it.
+ */
+export type TaskTiming = "deadline" | "scheduled";
 export type SharedTaskStatus = "pending" | "active" | "declined";
 export type SharedEditScope = "mine" | "both";
 export type SharedDeleteScope = "mine" | "all";
@@ -61,8 +67,14 @@ export interface Task {
   id: string;
   text: string;
   description: string;
-  /** Local date and time in `YYYY-MM-DDTHH:mm` form. */
+  /**
+   * Local date and time in `YYYY-MM-DDTHH:mm` form. Interpreted as the latest
+   * finishing moment when `timing` is `deadline`, or the moment to do the task
+   * when `timing` is `scheduled`.
+   */
   deadline: string | null;
+  /** Whether the time above is a deadline or a scheduled "do at" moment. */
+  timing: TaskTiming;
   priority: TaskPriority;
   progress: number;
   progressNotes: ProgressNote[];
@@ -85,6 +97,7 @@ export interface TaskDraft {
   text: string;
   description: string;
   deadline: string | null;
+  timing: TaskTiming;
   priority: TaskPriority;
 }
 
@@ -94,8 +107,10 @@ export interface HistoryEntry {
   text: string;
   /** Full task snapshot taken when the task was completed. */
   description: string;
-  /** Deadline snapshot taken when the task was completed. */
+  /** Deadline or scheduled-time snapshot taken when the task was completed. */
   deadline: string | null;
+  /** Whether that snapshot was a deadline or a scheduled time. */
+  timing: TaskTiming;
   /** Priority snapshot taken when the task was completed. */
   priority: TaskPriority;
   progress: number;
@@ -177,6 +192,13 @@ export function parsePriority(value: unknown): TaskPriority {
   if (typeof value !== "string") return null;
   const normalized = value.trim().toLowerCase();
   return PRIORITY_SET.has(normalized) ? (normalized as Priority) : null;
+}
+
+/** Older saves only had deadlines, so anything else falls back to `deadline`. */
+export const DEFAULT_TIMING: TaskTiming = "deadline";
+
+export function parseTiming(value: unknown): TaskTiming {
+  return value === "scheduled" ? "scheduled" : DEFAULT_TIMING;
 }
 
 export function createId(): string {
@@ -461,6 +483,7 @@ export function parseTasks(value: unknown): Task[] {
       text,
       description,
       deadline: normalizeDeadline(item.deadline),
+      timing: parseTiming(item.timing),
       priority: parsePriority(item.priority),
       progress,
       progressNotes: progressNotes.slice(0, MAX_PROGRESS_NOTES),
@@ -539,6 +562,7 @@ export function parseHistory(value: unknown): HistoryEntry[] {
       text,
       description,
       deadline: normalizeDeadline(item.deadline),
+      timing: parseTiming(item.timing),
       priority: parsePriority(item.priority),
       progress: clampProgress(finiteNumber(item.progress) ?? 100),
       activity,
@@ -583,6 +607,7 @@ export function createInitialHistory(tasks: Task[]): HistoryEntry[] {
         text: task.text,
         description: task.description,
         deadline: task.deadline,
+        timing: task.timing,
         priority: task.priority,
         progress: 100,
         activity,
@@ -691,12 +716,20 @@ function pad(value: number, length = 2): string {
   return String(value).padStart(length, "0");
 }
 
-export interface DeadlineInfo {
+export type DeadlineState = "overdue" | "today" | "soon" | "later";
+/**
+ * `planned` and `ready` belong to scheduled tasks: still ahead versus at or
+ * past the moment when the task should be done.
+ */
+export type TimingState = DeadlineState | "planned" | "ready";
+
+export interface TimingInfo {
   /** Short label shown in the task row. */
   label: string;
   /** Longer label for hover text and screen readers. */
   fullLabel: string;
-  state: "overdue" | "today" | "soon" | "later";
+  state: TimingState;
+  timing: TaskTiming;
 }
 
 /**
@@ -755,13 +788,19 @@ export function isValidDeadline(value: unknown): value is string {
   return normalizeDeadline(value) !== null;
 }
 
-export function describeDeadline(
-  deadline: string | null,
+/**
+ * Describes a task's time in the wording that matches its timing mode.
+ * Deadlines keep the familiar "Due …" labels; scheduled tasks say "At …" and
+ * switch from `planned` to `ready` once their moment arrives.
+ */
+export function describeTiming(
+  time: string | null,
+  timing: TaskTiming,
   completed: boolean,
-): DeadlineInfo | null {
-  if (!deadline) return null;
+): TimingInfo | null {
+  if (!time) return null;
 
-  const date = parseDeadlineDate(deadline);
+  const date = parseDeadlineDate(time);
   if (!date) return null;
 
   const now = new Date();
@@ -776,24 +815,48 @@ export function describeDeadline(
     date.getDate(),
   ).getTime();
   const dayDifference = Math.round((startOfDue - startOfToday) / 86_400_000);
-  const time = deadlineTimeFormatter.format(date);
-  const overdue = !completed && date.getTime() < now.getTime();
-
+  const clock = deadlineTimeFormatter.format(date);
   const shortDate = deadlineFormatter.format(date);
   const longDate = deadlineLongFormatter.format(date);
 
-  let label: string;
-  if (dayDifference === 0) {
-    label = `Due today, ${time}`;
-  } else if (dayDifference === 1) {
-    label = `Due tomorrow, ${time}`;
-  } else if (dayDifference === -1) {
-    label = `Due yesterday, ${time}`;
-  } else {
-    label = `Due ${shortDate}, ${time}`;
+  if (timing === "scheduled") {
+    const ready = date.getTime() <= now.getTime();
+
+    let label: string;
+    if (dayDifference === 0) {
+      label = `At ${clock} today`;
+    } else if (dayDifference === 1) {
+      label = `At ${clock} tomorrow`;
+    } else if (dayDifference === -1) {
+      label = `At ${clock} yesterday`;
+    } else {
+      label = `At ${clock}, ${shortDate}`;
+    }
+
+    return {
+      label,
+      fullLabel: `Scheduled: ${longDate} at ${clock}${
+        ready && !completed ? " (ready now)" : ""
+      }`,
+      state: ready ? "ready" : "planned",
+      timing,
+    };
   }
 
-  let state: DeadlineInfo["state"] = "later";
+  const overdue = !completed && date.getTime() < now.getTime();
+
+  let label: string;
+  if (dayDifference === 0) {
+    label = `Due today, ${clock}`;
+  } else if (dayDifference === 1) {
+    label = `Due tomorrow, ${clock}`;
+  } else if (dayDifference === -1) {
+    label = `Due yesterday, ${clock}`;
+  } else {
+    label = `Due ${shortDate}, ${clock}`;
+  }
+
+  let state: DeadlineState = "later";
   if (overdue) {
     state = "overdue";
   } else if (dayDifference === 0) {
@@ -802,12 +865,12 @@ export function describeDeadline(
     state = "soon";
   }
 
-  let fullLabel = `Deadline: ${longDate} at ${time}`;
+  let fullLabel = `Deadline: ${longDate} at ${clock}`;
   if (overdue) {
     fullLabel += " (overdue)";
   }
 
-  return { label, fullLabel, state };
+  return { label, fullLabel, state, timing };
 }
 
 function formatDuration(durationMs: number): string {

@@ -1,7 +1,7 @@
 import { useMemo, type CSSProperties, type ReactNode } from "react";
 import type { Space, SpaceMember } from "../lib/api";
 import {
-  describeDeadline,
+  describeTiming,
   formatHistoryDate,
   parseDeadlineDate,
   type HistoryEntry,
@@ -88,8 +88,12 @@ export default function DashboardView({
   const stats = useMemo(() => {
     const open = tasks.filter((task) => !task.completed);
     const done = tasks.length - open.length;
+    // Scheduled "do at" tasks can be ready or planned, but never overdue.
     const overdue = tasks.filter(
-      (task) => describeDeadline(task.deadline, task.completed)?.state === "overdue",
+      (task) =>
+        task.timing !== "scheduled" &&
+        describeTiming(task.deadline, task.timing, task.completed)?.state ===
+          "overdue",
     ).length;
     const percent =
       tasks.length === 0 ? 0 : Math.round((done / tasks.length) * 100);
@@ -101,8 +105,12 @@ export default function DashboardView({
     () =>
       sortByDeadline(
         stats.open.filter((task) => {
-          const state = describeDeadline(task.deadline, false)?.state;
-          return state === "overdue" || state === "today";
+          const state = describeTiming(
+            task.deadline,
+            task.timing,
+            false,
+          )?.state;
+          return state === "overdue" || state === "today" || state === "ready";
         }),
       ).slice(0, 5),
     [stats.open],
@@ -112,8 +120,12 @@ export default function DashboardView({
     () =>
       sortByDeadline(
         stats.open.filter((task) => {
-          const state = describeDeadline(task.deadline, false)?.state;
-          return state === "soon" || state === "later";
+          const state = describeTiming(
+            task.deadline,
+            task.timing,
+            false,
+          )?.state;
+          return state === "soon" || state === "later" || state === "planned";
         }),
       ).slice(0, 5),
     [stats.open],
@@ -195,8 +207,8 @@ export default function DashboardView({
           title="Needs attention"
           hint={
             attention.length === 0
-              ? "Nothing due today"
-              : "Due today or already overdue"
+              ? "Nothing needs you right now"
+              : "Due today, overdue, or ready now"
           }
           icon={<ClockIcon />}
           footer={
@@ -207,12 +219,16 @@ export default function DashboardView({
         >
           {attention.length === 0 ? (
             <p className="dash-empty">
-              Nothing pressing. Your next deadline is further out.
+              Nothing pressing. Your next planned task is further out.
             </p>
           ) : (
             <ul className="dash-task-list">
               {attention.map((task) => {
-                const info = describeDeadline(task.deadline, false);
+                const info = describeTiming(
+                  task.deadline,
+                  task.timing,
+                  false,
+                );
                 if (!info) return null;
 
                 return (
@@ -247,19 +263,23 @@ export default function DashboardView({
           title="Coming up"
           hint={
             upcoming.length === 0
-              ? "No future deadlines"
-              : "The next deadlines on this list"
+              ? "Nothing scheduled ahead"
+              : "The next deadlines and planned tasks"
           }
           icon={<ShareIcon />}
         >
           {upcoming.length === 0 ? (
             <p className="dash-empty">
-              Add a deadline to a task and it will appear here.
+              Add a deadline or a do-at time and it will appear here.
             </p>
           ) : (
             <ul className="dash-task-list">
               {upcoming.map((task) => {
-                const info = describeDeadline(task.deadline, false);
+                const info = describeTiming(
+                  task.deadline,
+                  task.timing,
+                  false,
+                );
                 if (!info) return null;
 
                 return (

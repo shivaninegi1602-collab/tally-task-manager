@@ -283,19 +283,27 @@ function normalizePriority(value: unknown): TaskPriority {
   return PRIORITIES.has(normalized) ? (normalized as Priority) : DEFAULT_PRIORITY;
 }
 
-function withPriority(value: unknown): unknown {
+function normalizeTiming(value: unknown): "deadline" | "scheduled" {
+  return value === "scheduled" ? "scheduled" : "deadline";
+}
+
+function normalizeTaskRecord(value: unknown): unknown {
   return isRecord(value)
-    ? { ...value, priority: normalizePriority(value.priority) }
+    ? {
+        ...value,
+        priority: normalizePriority(value.priority),
+        timing: normalizeTiming(value.timing),
+      }
     : value;
 }
 
 function sanitizeState(value: unknown): TallyState {
   const record = isRecord(value) ? value : {};
   const tasks = Array.isArray(record.tasks)
-    ? record.tasks.slice(0, MAX_TASKS).map(withPriority)
+    ? record.tasks.slice(0, MAX_TASKS).map(normalizeTaskRecord)
     : [];
   const history = Array.isArray(record.history)
-    ? record.history.slice(0, MAX_HISTORY).map(withPriority)
+    ? record.history.slice(0, MAX_HISTORY).map(normalizeTaskRecord)
     : [];
 
   return { tasks, history };
@@ -1077,6 +1085,7 @@ function normalizeSharedDetails(value: unknown): Record<string, unknown> | null 
         ? value.description.trim().slice(0, 600)
         : "",
     deadline: typeof value.deadline === "string" ? value.deadline : null,
+    timing: value.timing === "scheduled" ? "scheduled" : "deadline",
     priority: normalizePriority(value.priority),
   };
 }
