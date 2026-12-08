@@ -1539,6 +1539,20 @@ h1 {
   transform: scale(0.92);
 }
 
+/* A settled completion is archived; reopening is deliberate. */
+.task__checkbox:disabled {
+  cursor: default;
+}
+
+.task__checkbox:disabled:checked {
+  border-color: transparent;
+  background: linear-gradient(145deg, var(--teal), var(--teal));
+}
+
+.task__checkbox:disabled:hover {
+  border-color: transparent;
+}
+
 .task__main {
   min-width: 0;
 }
@@ -1923,6 +1937,15 @@ h1 {
 
 .task__steps-toggle {
   color: var(--accent);
+}
+
+.task__reopen-btn {
+  color: var(--teal);
+}
+
+.task__reopen-btn:hover {
+  color: var(--teal);
+  text-decoration: underline;
 }
 
 .task__notes {

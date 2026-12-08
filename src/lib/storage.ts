@@ -1035,12 +1035,24 @@ export function rolloverRecurringTasks(
   tasks: Task[],
   now: number,
   actor: { userId: string | null; username: string | null },
+  holdCompletedMs = 0,
 ): RecurringRollover | null {
   const missed: HistoryEntry[] = [];
   let changed = false;
 
   const nextTasks = tasks.map((task) => {
     if (!task.repeat || !task.deadline) return task;
+
+    // Keep a just-finished occurrence in place until its undo window ends, so
+    // unticking it can still cancel the completion.
+    if (
+      holdCompletedMs > 0 &&
+      task.completed &&
+      task.completedAt !== null &&
+      task.completedAt + holdCompletedMs > now
+    ) {
+      return task;
+    }
 
     const first = parseDeadlineDate(task.deadline);
     if (!first) return task;

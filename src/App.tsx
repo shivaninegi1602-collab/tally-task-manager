@@ -464,10 +464,15 @@ export default function App() {
   useEffect(() => {
     if (!user || !ready || dataKey !== spaceKey) return;
 
-    const rolled = rolloverRecurringTasks(tasks, Date.now(), {
-      userId: null,
-      username: null,
-    });
+    const rolled = rolloverRecurringTasks(
+      tasks,
+      Date.now(),
+      {
+        userId: null,
+        username: null,
+      },
+      COMPLETION_VISIBLE_MS,
+    );
     if (!rolled) return;
 
     setTasks(rolled.tasks);
@@ -1185,6 +1190,7 @@ export default function App() {
 
     const now = Date.now();
     const completedAt = completed ? now : null;
+    const wasRecentCompletion = task.completed && isRecentlyCompleted(task, now);
     const event = createActivity({
       type: completed ? "completed" : "reopened",
       progress: completed ? 100 : 0,
@@ -1232,6 +1238,19 @@ export default function App() {
         shared: task.shared ?? null,
       };
       setHistory((current) => [entry, ...current].slice(0, MAX_HISTORY));
+    } else if (task.completedAt !== null) {
+      // Undoing a completion (or deliberately reopening it later) removes the
+      // matching history entry, so an accidental tick leaves no false record.
+      setHistory((current) =>
+        current.filter(
+          (entry) =>
+            !(
+              entry.outcome === "completed" &&
+              entry.taskId === task.id &&
+              entry.completedAt === task.completedAt
+            ),
+        ),
+      );
     }
 
     if (task.shared?.status === "active" && task.shared.requestId) {
@@ -1247,8 +1266,10 @@ export default function App() {
 
     announce(
       completed
-        ? `Completed and saved to history: ${task.text}`
-        : `Marked incomplete: ${task.text}`,
+        ? `Completed: ${task.text}. Undo within 15 seconds if this was a mistake.`
+        : wasRecentCompletion
+          ? `Completion undone: ${task.text}`
+          : `Reopened: ${task.text}`,
     );
   }
 

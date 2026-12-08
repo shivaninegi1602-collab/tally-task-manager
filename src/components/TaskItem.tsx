@@ -28,11 +28,11 @@ import {
 import type { SpaceMember } from "../lib/api";
 import {
   CalendarIcon,
-  ClockIcon,
   NoteIcon,
   PencilIcon,
   RepeatIcon,
   TrashIcon,
+  UndoIcon,
   UsersIcon,
 } from "./Icons";
 
@@ -109,6 +109,8 @@ export default function TaskItem({
     task.timing,
     task.completed,
   );
+  // A settled completion is archived; changing it back requires Reopen.
+  const settledComplete = task.completed && completionSecondsLeft === null;
   const notes = task.progressNotes;
   const activity = task.activity;
   const latestNote = notes[0];
@@ -260,11 +262,21 @@ export default function TaskItem({
         className="task__checkbox"
         type="checkbox"
         checked={task.completed}
+        disabled={settledComplete}
         onChange={(event) => onToggle(task.id, event.target.checked)}
+        title={
+          settledComplete
+            ? "Completed and saved to history. Use Reopen to restore it."
+            : task.completed
+              ? "Untick to undo this completion."
+              : undefined
+        }
         aria-label={
-          task.completed
-            ? `Mark "${task.text}" as incomplete`
-            : `Mark "${task.text}" as complete`
+          settledComplete
+            ? `"${task.text}" is completed. Use Reopen to restore it.`
+            : task.completed
+              ? `Undo completion of "${task.text}"`
+              : `Mark "${task.text}" as complete`
         }
       />
 
@@ -365,10 +377,10 @@ export default function TaskItem({
           {task.completed && completionSecondsLeft !== null && (
             <span
               className="task__settle"
-              title="Finished tasks move to History automatically."
+              title="Untick now to undo. The completion is saved to History when the timer ends."
             >
-              <ClockIcon />
-              History in {completionSecondsLeft}s
+              <UndoIcon />
+              Undo · {completionSecondsLeft}s
             </span>
           )}
           <span
@@ -460,6 +472,17 @@ export default function TaskItem({
         )}
 
         <div className="task__progress-actions">
+          {settledComplete && (
+            <button
+              className="task__text-btn task__reopen-btn"
+              type="button"
+              onClick={() => onToggle(task.id, false)}
+              title="Restore this task and remove its completion from History."
+            >
+              <UndoIcon />
+              Reopen
+            </button>
+          )}
           <button
             className="task__text-btn task__log-btn"
             type="button"

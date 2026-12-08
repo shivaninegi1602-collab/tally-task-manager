@@ -4,7 +4,7 @@ A calm task manager built with **React, TypeScript, and Vite**. Add tasks with d
 
 Tally has username/password accounts with an email on file, and can also sign you in with **Google**. Every account gets its own private tasks and history. **Shared lists** are for team work: everyone in one sees the same tasks, progress steps, and completion history, and a dedicated **Teams** section keeps them separate from your own tasks. For one-to-one errands that shouldn't become team work, you can also share a personal task directly with one or more Tally accounts. Each person gets their own copy in **My tasks**, with their own checkbox.
 
-Click your account pill in the header to open **Profile**, which shows your username, email, sign-in method, member-since date, activity counts, and a theme switch. When you finish a task, its history entry is saved immediately and the card stays on screen for 15 seconds with a countdown before it settles into **History**.
+Click your account pill in the header to open **Profile**, which shows your username, email, sign-in method, member-since date, activity counts, and a theme switch. When you finish a task, it stays on screen for 15 seconds with an **Undo** countdown. Unticking during that window fully cancels the completion, including its history entry. Once the countdown ends the completion is saved to **History** and the checkbox locks, so restoring the task takes a deliberate **Reopen**.
 
 Each account also chooses its own **light**, **dark**, or **system** theme. The preference is saved on the server, so the same person gets the same look on every browser they sign in from.
 
@@ -61,8 +61,9 @@ npm run preview    # Preview the production build (run the API separately)
 - Saved progress is a floor: the slider starts at the saved percentage and can only move forward, so a logged step cannot be undone by accident. Reopen a task to reset it
 - Use **Log progress** to update progress and note what you got done; notes are kept per task
 - Expand **Progress steps** on a task to see every update, note, assignment, completion, and reopen, with the most recent entry at the top
-- Click the checkbox to complete a task (sets progress to 100%) or reopen it; completion is written to **History** immediately
-- A finished task stays on the current list for **15 seconds** with a countdown badge, then leaves **All** and **Active** but remains available under **Done** and in **History**
+- Click the checkbox to complete a task and set progress to 100%; for 15 seconds the countdown is an **Undo** window, and unticking cancels the completion and removes its history entry
+- After that window the completion is saved to **History**, the checkbox locks, and a **Reopen** action restores the task
+- A finished task stays on the current list for **15 seconds** with an **Undo** countdown, then leaves **All** and **Active** but remains available under **Done** and in **History**
 - Edit a task's title, description, time, timing mode, repeat interval, or priority inline with the pencil button, including clearing a priority back to **No priority** and turning a repeat off; a priority or repeat change is recorded in the progress steps
 - Deadline chips show **Due today**, **Due tomorrow**, or the date and time, with overdue styling
 - Scheduled chips show **At 6:00 AM today** or the date and time, with teal **Planned** styling before the moment and amber **Ready** styling at or after it
@@ -90,8 +91,8 @@ Every task can carry one date and time, and the **When** switch decides what tha
 Everyday items (school or work) and chores (cutting nails every 7 days) can come back on their own instead of being re-added.
 
 - While adding or editing a task, expand **Details** and turn on **Repeat**. Pick an interval such as every 1 day, every 7 days, or every 3 months. A repeating task must have a date and time, because that moment anchors the schedule; saving without one shows an inline error.
-- The current occurrence behaves like any other task: deadline or do-at, priority, notes, sharing, and the 15-second settle after completion.
-- An occurrence lasts until the next one is due to start. When that moment arrives, the previous occurrence moves to **History** automatically: a finished one keeps its completion entry, and one that was never completed is saved as **Missed**.
+- The current occurrence behaves like any other task: deadline or do-at, priority, notes, sharing, and the 15-second undo window after completion.
+- An occurrence lasts until the next one is due to start. When that moment arrives, the previous occurrence moves to **History** automatically: a finished one keeps its completion entry (held until its undo window ends), and one that was never completed is saved as **Missed**.
 - The task then resets to the new occurrence: open, 0% progress, no notes, and a **Next occurrence started** step. Several elapsed intervals are caught up at once, so a long absence does not silently lose history.
 - A finished repeating task stays completed until its next occurrence begins, then comes back ready to do again.
 - Repeats use calendar intervals: monthly repeats clamp to the last day of shorter months (for example Jan 31 → Feb 28).
