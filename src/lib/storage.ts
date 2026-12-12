@@ -33,6 +33,22 @@ export interface TaskActivity {
 export type Priority = "low" | "medium" | "high" | "urgent";
 export type TaskPriority = Priority | null;
 /**
+ * Work areas from the todo-analysis dataset. A task can be filed under one of
+ * these, or left uncategorized.
+ */
+export const TASK_CATEGORIES = [
+  "Quality Assurance",
+  "Data Engineering & AI",
+  "Finance & Compliance",
+  "Operations",
+  "Software Engineering",
+  "Product Design",
+  "DevOps & Infrastructure",
+  "Marketing & Content",
+] as const;
+export type Category = (typeof TASK_CATEGORIES)[number];
+export type TaskCategory = Category | null;
+/**
  * How a task's date and time should be read. A deadline is the latest moment
  * to finish something; a scheduled task is meant to be done at that moment,
  * not before it.
@@ -93,6 +109,8 @@ export interface Task {
   /** Repeating interval, or null for a one-off task. */
   repeat: TaskRepeat | null;
   priority: TaskPriority;
+  /** Work area from the todo-analysis dataset, or null when uncategorized. */
+  category: TaskCategory;
   progress: number;
   progressNotes: ProgressNote[];
   /** Chronological log of every change made to this task. */
@@ -117,6 +135,7 @@ export interface TaskDraft {
   timing: TaskTiming;
   repeat: TaskRepeat | null;
   priority: TaskPriority;
+  category: TaskCategory;
 }
 
 export interface HistoryEntry {
@@ -135,6 +154,8 @@ export interface HistoryEntry {
   outcome: HistoryOutcome;
   /** Priority snapshot taken when the task was completed. */
   priority: TaskPriority;
+  /** Category snapshot taken when the task was completed. */
+  category: TaskCategory;
   progress: number;
   activity: TaskActivity[];
   completedAt: number;
@@ -162,6 +183,9 @@ export const MAX_ACTIVITY = 300;
 /** Tasks start without a priority; it can be added or changed later. */
 export const DEFAULT_PRIORITY: TaskPriority = null;
 export const NO_PRIORITY_LABEL = "No priority";
+/** Tasks start without a category; it can be chosen from `TASK_CATEGORIES`. */
+export const DEFAULT_CATEGORY: TaskCategory = null;
+export const NO_CATEGORY_LABEL = "No category";
 export const REPEAT_UNITS: readonly RepeatUnit[] = ["day", "week", "month"];
 export const REPEAT_UNIT_LABELS: Record<RepeatUnit, string> = {
   day: "days",
@@ -184,6 +208,9 @@ export const PRIORITY_LABELS: Record<Priority, string> = {
 };
 
 const PRIORITY_SET: ReadonlySet<string> = new Set(PRIORITIES);
+const CATEGORY_BY_NORMALIZED: ReadonlyMap<string, Category> = new Map(
+  TASK_CATEGORIES.map((category) => [category.toLowerCase(), category]),
+);
 const ACTIVITY_TYPES: ReadonlySet<ActivityType> = new Set([
   "created",
   "progress",
@@ -224,6 +251,12 @@ export function parsePriority(value: unknown): TaskPriority {
   if (typeof value !== "string") return null;
   const normalized = value.trim().toLowerCase();
   return PRIORITY_SET.has(normalized) ? (normalized as Priority) : null;
+}
+
+/** Missing or unrecognized values mean the task has no category set. */
+export function parseCategory(value: unknown): TaskCategory {
+  if (typeof value !== "string") return null;
+  return CATEGORY_BY_NORMALIZED.get(value.trim().toLowerCase()) ?? null;
 }
 
 /** Older saves only had deadlines, so anything else falls back to `deadline`. */
@@ -550,6 +583,7 @@ export function parseTasks(value: unknown): Task[] {
       timing: parseTiming(item.timing),
       repeat: parseRepeat(item.repeat),
       priority: parsePriority(item.priority),
+      category: parseCategory(item.category),
       progress,
       progressNotes: progressNotes.slice(0, MAX_PROGRESS_NOTES),
       activity,
@@ -631,6 +665,7 @@ export function parseHistory(value: unknown): HistoryEntry[] {
       repeat: parseRepeat(item.repeat),
       outcome: item.outcome === "missed" ? "missed" : "completed",
       priority: parsePriority(item.priority),
+      category: parseCategory(item.category),
       progress: clampProgress(finiteNumber(item.progress) ?? 100),
       activity,
       completedAt,
@@ -678,6 +713,7 @@ export function createInitialHistory(tasks: Task[]): HistoryEntry[] {
         repeat: task.repeat,
         outcome: "completed",
         priority: task.priority,
+        category: task.category,
         progress: 100,
         activity,
         completedAt,
@@ -1093,6 +1129,7 @@ export function rolloverRecurringTasks(
           repeat: task.repeat,
           outcome: "missed",
           priority: task.priority,
+          category: task.category,
           progress,
           activity: appendActivity(activity, miss),
           completedAt: nextTime,

@@ -1333,6 +1333,14 @@ h1 {
   cursor: pointer;
 }
 
+.field--category {
+  align-content: start;
+}
+
+.field--category .field__input {
+  cursor: pointer;
+}
+
 /* ---------- Reschedule forecast (creation-time model) ---------- */
 
 .shift-risk {
@@ -1887,6 +1895,22 @@ h1 {
   --priority-dot: var(--priority-urgent-dot);
   color: var(--priority-urgent-fg);
   background: var(--priority-urgent-bg);
+}
+
+.task__category {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 3px 9px;
+  border: 1px solid color-mix(in srgb, var(--violet) 24%, transparent);
+  border-radius: 999px;
+  color: color-mix(in srgb, var(--violet) 72%, var(--ink));
+  background: color-mix(in srgb, var(--violet-soft) 62%, transparent);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
 }
 
 .task__deadline {

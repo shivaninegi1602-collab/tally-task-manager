@@ -51,11 +51,12 @@ npm run preview    # Preview the production build (run the API separately)
 - Both people complete their own copy independently; a badge shows whether the other person has finished without changing your checkbox
 - When editing a personal shared task, choose **Only my list** (the default) or **Both people's lists**; completion always stays separate
 - Add a task with the input or by pressing **Enter**
-- Expand **Details** while adding a task to include a description, a date + time, a repeat interval, a priority, and (as a list owner) an assignee
+- Expand **Details** while adding a task to include a description, a date + time, a repeat interval, a priority, a category, and (as a list owner) an assignee
 - Choose the meaning of that date + time with **Due by** (a deadline) or **Do at** (a scheduled moment). A **Do at** task is marked **Planned** before its moment and **Ready** once it arrives; it is never counted as overdue
 - Set a task to repeat every N days, weeks, or months. A repeat needs a date and time to anchor its schedule, and reminders appear as a badge on the task row
 - When the next occurrence starts, the current one moves to **History** — completed if you finished it, or **Missed** if you did not — and the task resets to the new occurrence
 - Optionally give a task a priority of **Low**, **Medium**, **High**, or **Urgent**; tasks start with **No priority**, and any priority set is shown as a badge on the task row and in its saved history snapshot
+- File a task under one of the dataset categories from the analysis model — **Quality Assurance**, **Data Engineering & AI**, **Finance & Compliance**, **Operations**, **Software Engineering**, **Product Design**, **DevOps & Infrastructure**, or **Marketing & Content** — or leave it as **No category**. The category is editable from the task's pencil editor and is shown as a badge on the row and in History
 - Get a **reschedule forecast** while creating a task: the app scores how likely you are to shift the date from the lead time, priority, and repeat, shows the probability and band live, and after you add the task says **You’ll probably shift this date** when the model expects a slip
 - Tasks are ordered by the nearest time first, whether that time is a deadline or a planned moment; tasks without a time follow, and completed tasks settle below the open ones. Priority is shown as a badge but does not change this order
 - Drag a task's progress slider to preview a new value; nothing is saved or logged until you press **Save progress** (or **Discard** to go back). Reaching 100% and saving completes the task
@@ -104,7 +105,7 @@ Everyday items (school or work) and chores (cutting nails every 7 days) can come
 
 Tally includes a small, dependency-free model that predicts whether a task you just created will end up being rescheduled. It answers one question at creation time: *will I shift this date?*
 
-- The model uses only fields already on the new-task form: **lead time** (date − now), **priority**, and whether/how the task **repeats**. It never uses the outcome, so the number stays honest.
+- The model uses only fields already on the new-task form: **lead time** (date − now), **priority**, and whether/how the task **repeats**. It never uses the outcome, so the number stays honest. The task **category** is saved with the task but is not an input to this version of the model.
 - With a date and time chosen, the composer shows a live **Reschedule forecast** with a probability, a low/moderate/high/very-high band, and a short verdict. Changing the date or priority updates it immediately.
 - After you add the task, a banner repeats the verdict — **You’ll probably shift this date.** when the model expects a slip, or **Likely to stay on schedule.** otherwise. Dismiss it with ×.
 - Lead time dominates: long horizons are much more likely to slip, while **Urgent** priority and repeating tasks are more protected.
@@ -113,6 +114,28 @@ Tally includes a small, dependency-free model that predicts whether a task you j
 The model and its evaluation live in `todo-analysis/model/` (`MODEL_CARD.md`, `model.json`, `predict.mjs`). The app uses a TypeScript port in `src/lib/shiftRisk.ts` with the same coefficients. To retrain: run the scripts in `todo-analysis/model/`, then copy the new coefficients from `model.json` into `MODEL` in `src/lib/shiftRisk.ts`.
 
 > The current model is trained on synthetic data (`ROC-AUC ≈ 0.71`), so treat the probabilities as a working demo until it is retrained on real task history.
+
+## Categories
+
+Tasks can be filed under the same eight work areas used by the shift-analysis dataset:
+
+| Category |
+|---|
+| Quality Assurance |
+| Data Engineering & AI |
+| Finance & Compliance |
+| Operations |
+| Software Engineering |
+| Product Design |
+| DevOps & Infrastructure |
+| Marketing & Content |
+
+- Categories are optional: a task starts with **No category**.
+- Pick one in the composer's **Details** panel or in the task's pencil editor.
+- The category appears as a violet badge on the task row and in the saved **History** snapshot.
+- Existing tasks and older saves load as **No category**; nothing is lost.
+
+The reschedule forecast does **not** use the category yet. The shipped model was trained before Tally had this field, and on the synthetic dataset the category barely moved the shift rate (24.7%–28.5% per category against a 26.7% base rate). It becomes useful once the model is retrained on real task history, because the field is now saved with every task.
 
 ## Sections
 

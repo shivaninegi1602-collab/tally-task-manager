@@ -222,6 +222,21 @@ const PRIORITIES: ReadonlySet<string> = new Set<Priority>([
   "urgent",
 ]);
 
+/** The same category list the client uses, kept here so saved data stays clean. */
+const CATEGORIES = [
+  "Quality Assurance",
+  "Data Engineering & AI",
+  "Finance & Compliance",
+  "Operations",
+  "Software Engineering",
+  "Product Design",
+  "DevOps & Infrastructure",
+  "Marketing & Content",
+] as const;
+const CATEGORY_BY_NORMALIZED: ReadonlyMap<string, string> = new Map(
+  CATEGORIES.map((category) => [category.toLowerCase(), category]),
+);
+
 const MIME_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
@@ -283,6 +298,11 @@ function normalizePriority(value: unknown): TaskPriority {
   return PRIORITIES.has(normalized) ? (normalized as Priority) : DEFAULT_PRIORITY;
 }
 
+function normalizeCategory(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  return CATEGORY_BY_NORMALIZED.get(value.trim().toLowerCase()) ?? null;
+}
+
 function normalizeTiming(value: unknown): "deadline" | "scheduled" {
   return value === "scheduled" ? "scheduled" : "deadline";
 }
@@ -313,6 +333,7 @@ function normalizeTaskRecord(value: unknown): unknown {
     ? {
         ...value,
         priority: normalizePriority(value.priority),
+        category: normalizeCategory(value.category),
         timing: normalizeTiming(value.timing),
         repeat: normalizeRepeat(value.repeat),
       }
@@ -1120,6 +1141,7 @@ function normalizeSharedDetails(value: unknown): Record<string, unknown> | null 
     timing: value.timing === "scheduled" ? "scheduled" : "deadline",
     repeat: normalizeRepeat(value.repeat),
     priority: normalizePriority(value.priority),
+    category: normalizeCategory(value.category),
   };
 }
 

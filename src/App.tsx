@@ -41,6 +41,7 @@ import {
   clearLegacyData,
   createActivity,
   createId,
+  DEFAULT_CATEGORY,
   DEFAULT_PRIORITY,
   DEFAULT_TIMING,
   describeRepeat,
@@ -48,8 +49,10 @@ import {
   formatToday,
   MAX_REPEAT_EVERY,
   MIN_REPEAT_EVERY,
+  NO_CATEGORY_LABEL,
   NO_PRIORITY_LABEL,
   normalizeDeadline,
+  parseCategory,
   parseDeadlineDate,
   parsePriority,
   PRIORITIES,
@@ -58,9 +61,11 @@ import {
   REPEAT_UNIT_LABELS,
   REPEAT_UNITS,
   rolloverRecurringTasks,
+  TASK_CATEGORIES,
   type Filter,
   type HistoryEntry,
   type RepeatUnit,
+  type TaskCategory,
   type SharedDeleteScope,
   type SharedEditScope,
   type SharedTaskInfo,
@@ -290,6 +295,8 @@ export default function App() {
   const [repeatValue, setRepeatValue] = useState<TaskRepeat | null>(null);
   const [repeatError, setRepeatError] = useState(false);
   const [priorityValue, setPriorityValue] = useState<TaskPriority>(DEFAULT_PRIORITY);
+  const [categoryValue, setCategoryValue] =
+    useState<TaskCategory>(DEFAULT_CATEGORY);
   const [assigneeValue, setAssigneeValue] = useState("");
   const [shareValue, setShareValue] = useState("");
   const [shareRecipients, setShareRecipients] = useState<string[]>([]);
@@ -1093,6 +1100,7 @@ export default function App() {
       timing: timingValue,
       repeat,
       priority: priorityValue,
+      category: categoryValue,
       progress: 0,
       progressNotes: [],
       activity,
@@ -1125,6 +1133,7 @@ export default function App() {
     setRepeatValue(null);
     setRepeatError(false);
     setPriorityValue(DEFAULT_PRIORITY);
+    setCategoryValue(DEFAULT_CATEGORY);
     setAssigneeValue("");
     setShareValue("");
     setShareRecipients([]);
@@ -1266,6 +1275,7 @@ export default function App() {
         repeat: task.repeat,
         outcome: "completed",
         priority: task.priority,
+        category: task.category,
         progress: 100,
         activity,
         completedAt,
@@ -1435,6 +1445,7 @@ export default function App() {
         repeat: task.repeat,
         outcome: "completed",
         priority: task.priority,
+        category: task.category,
         progress: 100,
         activity,
         completedAt: now,
@@ -1493,6 +1504,7 @@ export default function App() {
       );
     }
     if (draft.priority !== task.priority) changes.push("priority");
+    if (draft.category !== task.category) changes.push("category");
     if (
       (draft.repeat?.every ?? null) !== (task.repeat?.every ?? null) ||
       (draft.repeat?.unit ?? null) !== (task.repeat?.unit ?? null)
@@ -2177,6 +2189,24 @@ export default function App() {
                             {PRIORITIES.map((priority) => (
                               <option key={priority} value={priority}>
                                 {PRIORITY_LABELS[priority]}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="field field--category">
+                          <span className="field__label">Category</span>
+                          <select
+                            className="field__input"
+                            value={categoryValue ?? ""}
+                            onChange={(event) =>
+                              setCategoryValue(parseCategory(event.target.value))
+                            }
+                          >
+                            <option value="">{NO_CATEGORY_LABEL}</option>
+                            {TASK_CATEGORIES.map((category) => (
+                              <option key={category} value={category}>
+                                {category}
                               </option>
                             ))}
                           </select>

@@ -9,6 +9,7 @@ import {
   describeTiming,
   formatHistoryDate,
   formatLateness,
+  NO_CATEGORY_LABEL,
   NO_PRIORITY_LABEL,
   PRIORITY_LABELS,
   type HistoryEntry,
@@ -159,6 +160,14 @@ export default function HistoryDialog({
                         {PRIORITY_LABELS[entry.priority]}
                       </span>
                     )}
+                    {entry.category && (
+                      <span
+                        className="task__category"
+                        title={`Category: ${entry.category}`}
+                      >
+                        {entry.category}
+                      </span>
+                    )}
                     {showAuthors && entry.username && (
                       <span className="history-item__author">
                         @{entry.username}
@@ -238,6 +247,10 @@ export default function HistoryDialog({
                               ? PRIORITY_LABELS[entry.priority]
                               : NO_PRIORITY_LABEL}
                           </dd>
+                        </div>
+                        <div>
+                          <dt>Category</dt>
+                          <dd>{entry.category ?? NO_CATEGORY_LABEL}</dd>
                         </div>
                         {entry.repeat && (
                           <div>

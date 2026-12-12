@@ -10,14 +10,18 @@ import {
   formatHistoryDate,
   MAX_REPEAT_EVERY,
   MIN_REPEAT_EVERY,
+  NO_CATEGORY_LABEL,
   NO_PRIORITY_LABEL,
   normalizeDeadline,
+  parseCategory,
   parsePriority,
   PRIORITIES,
   PRIORITY_LABELS,
   REPEAT_UNIT_LABELS,
   REPEAT_UNITS,
+  TASK_CATEGORIES,
   type RepeatUnit,
+  type TaskCategory,
   type SharedEditScope,
   type Task,
   type TaskDraft,
@@ -63,6 +67,7 @@ interface DraftState {
   timing: TaskTiming;
   repeat: TaskRepeat | null;
   priority: TaskPriority;
+  category: TaskCategory;
 }
 
 export default function TaskItem({
@@ -94,6 +99,7 @@ export default function TaskItem({
     timing: task.timing,
     repeat: task.repeat,
     priority: task.priority,
+    category: task.category,
   });
   const [draftError, setDraftError] = useState(false);
   const [draftTimeError, setDraftTimeError] = useState(false);
@@ -187,6 +193,7 @@ export default function TaskItem({
       timing: task.timing,
       repeat: task.repeat,
       priority: task.priority,
+      category: task.category,
     });
     setDraftError(false);
     setDraftTimeError(false);
@@ -225,6 +232,7 @@ export default function TaskItem({
         timing: draft.timing,
         repeat: deadline ? draft.repeat : null,
         priority: draft.priority,
+        category: draft.category,
       },
       sharedInfo ? editScope : undefined,
     );
@@ -315,6 +323,14 @@ export default function TaskItem({
               title={`Priority: ${PRIORITY_LABELS[task.priority]}`}
             >
               {PRIORITY_LABELS[task.priority]}
+            </span>
+          )}
+          {task.category && (
+            <span
+              className="task__category"
+              title={`Category: ${task.category}`}
+            >
+              {task.category}
             </span>
           )}
           {sharedLabel && (
@@ -815,6 +831,27 @@ export default function TaskItem({
                   {PRIORITIES.map((priority) => (
                     <option key={priority} value={priority}>
                       {PRIORITY_LABELS[priority]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="field field--category">
+                <span className="field__label">Category</span>
+                <select
+                  className="field__input"
+                  value={draft.category ?? ""}
+                  onChange={(event) =>
+                    setDraft((current) => ({
+                      ...current,
+                      category: parseCategory(event.target.value),
+                    }))
+                  }
+                >
+                  <option value="">{NO_CATEGORY_LABEL}</option>
+                  {TASK_CATEGORIES.map((category) => (
+                    <option key={category} value={category}>
+                      {category}
                     </option>
                   ))}
                 </select>
