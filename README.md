@@ -56,6 +56,7 @@ npm run preview    # Preview the production build (run the API separately)
 - Set a task to repeat every N days, weeks, or months. A repeat needs a date and time to anchor its schedule, and reminders appear as a badge on the task row
 - When the next occurrence starts, the current one moves to **History** — completed if you finished it, or **Missed** if you did not — and the task resets to the new occurrence
 - Optionally give a task a priority of **Low**, **Medium**, **High**, or **Urgent**; tasks start with **No priority**, and any priority set is shown as a badge on the task row and in its saved history snapshot
+- Get a **reschedule forecast** while creating a task: the app scores how likely you are to shift the date from the lead time, priority, and repeat, shows the probability and band live, and after you add the task says **You’ll probably shift this date** when the model expects a slip
 - Tasks are ordered by the nearest time first, whether that time is a deadline or a planned moment; tasks without a time follow, and completed tasks settle below the open ones. Priority is shown as a badge but does not change this order
 - Drag a task's progress slider to preview a new value; nothing is saved or logged until you press **Save progress** (or **Discard** to go back). Reaching 100% and saving completes the task
 - Saved progress is a floor: the slider starts at the saved percentage and can only move forward, so a logged step cannot be undone by accident. Reopen a task to reset it
@@ -98,6 +99,20 @@ Everyday items (school or work) and chores (cutting nails every 7 days) can come
 - Repeats use calendar intervals: monthly repeats clamp to the last day of shorter months (for example Jan 31 → Feb 28).
 - Edit or turn off **Repeat** at any time from the task's pencil editor.
 - In shared lists and in personal shared copies, each copy rolls over independently when that list is loaded. The shared badge still reports the other person's own completion, not yours.
+
+## Reschedule forecast
+
+Tally includes a small, dependency-free model that predicts whether a task you just created will end up being rescheduled. It answers one question at creation time: *will I shift this date?*
+
+- The model uses only fields already on the new-task form: **lead time** (date − now), **priority**, and whether/how the task **repeats**. It never uses the outcome, so the number stays honest.
+- With a date and time chosen, the composer shows a live **Reschedule forecast** with a probability, a low/moderate/high/very-high band, and a short verdict. Changing the date or priority updates it immediately.
+- After you add the task, a banner repeats the verdict — **You’ll probably shift this date.** when the model expects a slip, or **Likely to stay on schedule.** otherwise. Dismiss it with ×.
+- Lead time dominates: long horizons are much more likely to slip, while **Urgent** priority and repeating tasks are more protected.
+- Tasks without a date get no forecast, because the model was never trained on undated tasks and there is no date to shift.
+
+The model and its evaluation live in `todo-analysis/model/` (`MODEL_CARD.md`, `model.json`, `predict.mjs`). The app uses a TypeScript port in `src/lib/shiftRisk.ts` with the same coefficients. To retrain: run the scripts in `todo-analysis/model/`, then copy the new coefficients from `model.json` into `MODEL` in `src/lib/shiftRisk.ts`.
+
+> The current model is trained on synthetic data (`ROC-AUC ≈ 0.71`), so treat the probabilities as a working demo until it is retrained on real task history.
 
 ## Sections
 
@@ -152,12 +167,14 @@ src/
     PeopleDialog.tsx         Saved people page or dialog for personal sharing
     ProfileDialog.tsx        Account details, activity counts, theme, and sign-out
     SharedTasksDialog.tsx    Shared tasks page or dialog for incoming requests and outgoing shares
+    ShiftRiskHint.tsx        Live reschedule forecast shown in the new-task form
     SpaceDialog.tsx          Create teams, invite members, and review join requests
     TaskItem.tsx             Task row with shared status, assignment, progress, and activity
     TeamsView.tsx            Shared list cards with members, requests, and open/manage actions
     ThemeSwitch.tsx          Header control for light, dark, and system themes
   lib/
     api.ts                   Auth, team, contact, shared-task, and data API client
+    shiftRisk.ts             TypeScript port of the reschedule-risk model (creation-time scoring)
     storage.ts               Task/activity/history types, recurrence rollover, shared-task parsing, and migration
     theme.ts                 Theme resolution, caching, and system-theme watching
 server/

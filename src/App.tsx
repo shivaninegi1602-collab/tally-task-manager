@@ -16,6 +16,7 @@ import PageHeader from "./components/PageHeader";
 import PeopleDialog from "./components/PeopleDialog";
 import ProfileDialog from "./components/ProfileDialog";
 import SharedTasksDialog from "./components/SharedTasksDialog";
+import ShiftRiskHint from "./components/ShiftRiskHint";
 import SpaceDialog from "./components/SpaceDialog";
 import TaskItem from "./components/TaskItem";
 import TeamsView from "./components/TeamsView";
@@ -30,6 +31,7 @@ import {
   PersonIcon,
   PlusIcon,
   TasksIcon,
+  UndoIcon,
   UsersIcon,
 } from "./components/Icons";
 import {
@@ -91,6 +93,7 @@ import {
   type SpaceMember,
   type ThemePreference,
 } from "./lib/api";
+import { scoreDraftShiftRisk, type ShiftRisk } from "./lib/shiftRisk";
 import {
   applyTheme,
   cacheTheme,
@@ -296,6 +299,11 @@ export default function App() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [announcement, setAnnouncement] = useState("");
+  const [shiftNotice, setShiftNotice] = useState<{
+    text: string;
+    risk: ShiftRisk;
+    leadDays: number;
+  } | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const taskListRef = useRef<HTMLUListElement>(null);
@@ -312,6 +320,20 @@ export default function App() {
   const showAuthors = activeSpace !== null;
   const isSpaceOwner = activeSpace?.ownerId === user?.id;
   const pendingSharedCount = sharedRequests.incoming.length;
+
+  // Live reschedule forecast for the draft task, using the creation-time model.
+  const composerForecast = useMemo(
+    () =>
+      scoreDraftShiftRisk(
+        {
+          deadline: deadlineValue || null,
+          priority: priorityValue,
+          repeat: repeatValue,
+        },
+        now,
+      ),
+    [deadlineValue, priorityValue, repeatValue, now],
+  );
 
   const visibleTasks = useMemo(() => {
     let filtered = tasks;
@@ -458,6 +480,11 @@ export default function App() {
     );
     return () => window.clearInterval(timer);
   }, [hasRecentCompletions]);
+
+  // A forecast belongs to the task, list, and account it was created in.
+  useEffect(() => {
+    setShiftNotice(null);
+  }, [spaceKey, user?.id]);
 
   // Move repeating tasks to their current occurrence and archive anything
   // that lapsed. This runs whenever the clock ticks or a list is (re)loaded.
@@ -1022,6 +1049,10 @@ export default function App() {
     const repeat = deadline ? repeatValue : null;
 
     const now = Date.now();
+    const forecast = scoreDraftShiftRisk(
+      { deadline, priority: priorityValue, repeat },
+      now,
+    );
     const recipients = activeSpace
       ? []
       : mergeRecipients(shareRecipients, shareValue);
@@ -1100,6 +1131,15 @@ export default function App() {
     setSaveContact(true);
     setDetailsOpen(false);
     setInputError(false);
+    setShiftNotice(
+      forecast.risk && forecast.leadDays !== null
+        ? {
+            text: task.text,
+            risk: forecast.risk,
+            leadDays: forecast.leadDays,
+          }
+        : null,
+    );
 
     if (isSharing && user) {
       void createSharedTask({
@@ -2142,6 +2182,11 @@ export default function App() {
                           </select>
                         </label>
 
+                        <ShiftRiskHint
+                          risk={composerForecast.risk}
+                          leadDays={composerForecast.leadDays}
+                        />
+
                         {!activeSpace && (
                           <div className="field field--share">
                             <label
@@ -2302,6 +2347,40 @@ export default function App() {
                     </p>
                   )}
                 </section>
+
+                {shiftNotice && (
+                  <div
+                    className={`shift-notice${
+                      shiftNotice.risk.willShift ? " is-warn" : " is-calm"
+                    }`}
+                    role="status"
+                  >
+                    <span className="shift-notice__icon" aria-hidden="true">
+                      <UndoIcon />
+                    </span>
+                    <div className="shift-notice__body">
+                      <p className="shift-notice__headline">
+                        {shiftNotice.risk.willShift
+                          ? "You’ll probably shift this date."
+                          : "Likely to stay on schedule."}
+                      </p>
+                      <p className="shift-notice__detail">
+                        “{shiftNotice.text}” · {shiftNotice.risk.percent}%
+                        reschedule risk ({shiftNotice.risk.band}) ·{" "}
+                        {shiftNotice.leadDays} day
+                        {shiftNotice.leadDays === 1 ? "" : "s"} of lead time
+                      </p>
+                    </div>
+                    <button
+                      className="shift-notice__close"
+                      type="button"
+                      onClick={() => setShiftNotice(null)}
+                      aria-label="Dismiss reschedule forecast"
+                    >
+                      <CloseIcon />
+                    </button>
+                  </div>
+                )}
 
                 <section className="tasks" aria-labelledby="tasksHeading">
                   <div className="tasks__toolbar">
