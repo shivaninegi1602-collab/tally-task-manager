@@ -1470,6 +1470,22 @@ h1 {
   line-height: 1.35;
 }
 
+.shift-risk__chance {
+  margin: 0;
+  color: currentColor;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.shift-risk__meaning,
+.shift-risk__shift {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
 /* Post-create forecast banner */
 
 .shift-notice {

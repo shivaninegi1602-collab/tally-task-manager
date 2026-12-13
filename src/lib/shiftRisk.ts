@@ -238,37 +238,113 @@ export type ShiftTone = "calm" | "watch" | "warn";
 
 export interface PlainShiftVerdict {
   headline: string;
+  /** "Chance you finish on time: about 74%." */
+  chance: string;
+  /** A direct sentence saying what that chance means for this date. */
+  meaning: string;
+  /** "If it moves, it usually moves about 6 days later." */
+  shift: string | null;
+  /** Typical days a date moves when it moves; null outside the known range. */
+  shiftDays: number | null;
   tone: ShiftTone;
 }
 
 /**
- * One plain-English sentence about the date. No numbers, no explanation of how
- * the estimate was made — just what a person needs to know at a glance.
+ * Typical number of days a date moves when it does move, for a task with this
+ * lead time. Taken from the same 5,000-task history the model learned from:
+ * short lead times move by a couple of days, long ones by a week or more. That
+ * history only covers 3–21 day lead times, so dates further out stay unknown.
  */
-export function plainShiftVerdict(risk: ShiftRisk): PlainShiftVerdict {
+export function typicalShiftDays(leadDays: number | null): number | null {
+  if (leadDays === null || leadDays > 21) return null;
+  const lead = Math.max(3, leadDays);
+  if (lead <= 5) return 2;
+  if (lead <= 8) return 3;
+  if (lead <= 11) return 5;
+  if (lead <= 14) return 6;
+  if (lead <= 17) return 7;
+  return 9;
+}
+
+/** The date a task tends to land on when it moves. */
+export function realisticFinishDate(
+  deadline: string | null,
+  shiftDays: number | null,
+): Date | null {
+  if (!deadline || shiftDays === null) return null;
+  const date = new Date(deadline);
+  if (Number.isNaN(date.getTime())) return null;
+  date.setDate(date.getDate() + shiftDays);
+  return date;
+}
+
+/**
+ * Plain, direct wording for the forecast. It says whether the date is likely to
+ * hold, gives the chance of finishing on time, explains what that means in
+ * practice, and (when a move is expected) how far dates like this usually move.
+ */
+export function plainShiftVerdict(
+  risk: ShiftRisk,
+  leadDays: number | null,
+): PlainShiftVerdict {
   const tone: ShiftTone = risk.willShift
     ? "warn"
     : risk.band === "moderate"
       ? "watch"
       : "calm";
 
+  const onTime = Math.max(0, Math.min(100, Math.round(100 - risk.percent)));
+
   let headline: string;
   if (risk.band === "low") {
     headline = "You’ll likely finish this on time.";
   } else if (risk.band === "moderate") {
     headline = risk.willShift
-      ? "This one might slip."
-      : "This should be fine as it is.";
+      ? "You may not finish this by the date you picked."
+      : "You’ll probably finish this on time.";
   } else if (risk.band === "high") {
-    headline = "You’ll probably move this date.";
+    headline = "You may need more time than this date allows.";
   } else {
-    headline = "You’re very likely to move this date.";
+    headline = "You likely won’t finish this by the date you picked.";
   }
 
-  return { headline, tone };
+  const chance = `Chance you finish on time: about ${onTime}%.`;
+
+  let meaning: string;
+  if (leadDays === null) {
+    meaning = "Add a date to see how likely this is.";
+  } else {
+    const due = leadDays === 1 ? "tomorrow" : `in ${leadDays} days`;
+    if (risk.willShift) {
+      meaning =
+        leadDays > 21
+          ? "That’s further ahead than the history covers, so treat this as a rough guide."
+          : leadDays <= 7
+            ? `It’s due ${due}, so even a small delay pushes the date back.`
+            : `It’s due ${due}, and dates that far out often get pushed back.`;
+    } else {
+      meaning =
+        leadDays <= 7
+          ? `It’s due ${due}, which leaves little room for delay.`
+          : `It’s due ${due}, which is usually enough time.`;
+    }
+  }
+
+  const shiftDays = risk.willShift ? typicalShiftDays(leadDays) : null;
+  const shift =
+    shiftDays === null
+      ? null
+      : `If it moves, it usually moves about ${shiftDays} day${
+          shiftDays === 1 ? "" : "s"
+        } later.`;
+
+  return { headline, chance, meaning, shift, shiftDays, tone };
 }
 
 /** A short, human sentence for UI. */
-export function describeShiftRisk(risk: ShiftRisk): string {
-  return plainShiftVerdict(risk).headline;
+export function describeShiftRisk(
+  risk: ShiftRisk,
+  leadDays: number | null = null,
+): string {
+  return plainShiftVerdict(risk, leadDays).headline;
 }

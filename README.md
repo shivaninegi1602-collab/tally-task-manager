@@ -57,7 +57,7 @@ npm run preview    # Preview the production build (run the API separately)
 - When the next occurrence starts, the current one moves to **History** — completed if you finished it, or **Missed** if you did not — and the task resets to the new occurrence
 - Optionally give a task a priority of **Low**, **Medium**, **High**, or **Urgent**; tasks start with **No priority**, and any priority set is shown as a badge on the task row and in its saved history snapshot
 - File a task under an everyday **category** — work areas like **Admin & Email**, **Meetings**, **Deep Work**, and **Clients**, or life areas like **Home & Chores**, **Health**, and **Family & Kids** — or add your own with **+ New category…**. Leave it as **No category** if you prefer. The category is editable from the task's pencil editor and is shown as a badge on the row and in History
-- Get a **reschedule forecast** while creating a task: the app says in plain words whether the date will hold or likely move, based on the lead time, priority, and repeat; after you add the task a banner repeats the verdict
+- Get a **reschedule forecast** while creating a task: the app says in plain words whether the date will hold, shows the chance you finish on time, and when a move is expected estimates how many days later and a realistic finish date; after you add the task a banner repeats it
 - Tasks are ordered by the nearest time first, whether that time is a deadline or a planned moment; tasks without a time follow, and completed tasks settle below the open ones. Priority is shown as a badge but does not change this order
 - Drag a task's progress slider to preview a new value; nothing is saved or logged until you press **Save progress** (or **Discard** to go back). Reaching 100% and saving completes the task
 - Saved progress is a floor: the slider starts at the saved percentage and can only move forward, so a logged step cannot be undone by accident. Reopen a task to reset it
@@ -106,9 +106,10 @@ Everyday items (school or work) and chores (cutting nails every 7 days) can come
 Tally includes a small, dependency-free model that predicts whether a task you just created will end up being rescheduled. It answers one question at creation time: *will I shift this date?*
 
 - The model uses only fields already on the new-task form: **lead time** (date − now), **priority**, and whether/how the task **repeats**. It never uses the outcome, so the message stays honest. The task **category** is saved with the task but is not an input to this version of the model.
-- With a date and time chosen, the composer shows a one-line forecast in plain words — **You’ll likely finish this on time.** or **You’ll probably move this date.** Changing the date or priority updates it immediately.
-- No percentages or model jargon appear in the app.
-- After you add the task, a banner repeats the same plain verdict. Dismiss it with ×.
+- With a date and time chosen, the composer shows a plain forecast: a direct sentence such as **You may not finish this by the date you picked.**, the chance you finish on time (for example, **Chance you finish on time: about 37%.**), and a short line saying what that means for the date you chose. Changing the date or priority updates it immediately.
+- When a move is expected, the forecast also says how far dates like this usually move — for example, **If it moves, it usually moves about 6 days later. A realistic finish date is Wed, Jan 7.** Those typical moves come from the same 5,000-task history, which covers 3–21 day lead times; further-out dates show the chance without a day estimate.
+- The model itself only predicts **whether** a date moves, not how far. The day estimate is a separate average from the historical data, not a second model.
+- After you add the task, a banner repeats the same forecast. Dismiss it with ×.
 - Lead time dominates: long horizons are much more likely to slip, while **Urgent** priority and repeating tasks are more protected.
 - Tasks without a date get no forecast, because the model was never trained on undated tasks and there is no date to shift.
 

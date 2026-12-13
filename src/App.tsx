@@ -48,6 +48,7 @@ import {
   DEFAULT_TIMING,
   describeRepeat,
   describeTiming,
+  formatForecastDate,
   formatToday,
   MAX_REPEAT_EVERY,
   mergeCategories,
@@ -101,6 +102,7 @@ import {
 } from "./lib/api";
 import {
   plainShiftVerdict,
+  realisticFinishDate,
   scoreDraftShiftRisk,
   type ShiftRisk,
 } from "./lib/shiftRisk";
@@ -316,6 +318,7 @@ export default function App() {
     text: string;
     risk: ShiftRisk;
     leadDays: number;
+    deadline: string;
   } | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -372,8 +375,12 @@ export default function App() {
   }
 
   const shiftNoticeVerdict = shiftNotice
-    ? plainShiftVerdict(shiftNotice.risk)
+    ? plainShiftVerdict(shiftNotice.risk, shiftNotice.leadDays)
     : null;
+  const shiftNoticeFinish =
+    shiftNotice && shiftNoticeVerdict
+      ? realisticFinishDate(shiftNotice.deadline, shiftNoticeVerdict.shiftDays)
+      : null;
 
   const visibleTasks = useMemo(() => {
     let filtered = tasks;
@@ -1210,6 +1217,7 @@ export default function App() {
             text: task.text,
             risk: forecast.risk,
             leadDays: forecast.leadDays,
+            deadline: deadline ?? "",
           }
         : null,
     );
@@ -2265,7 +2273,11 @@ export default function App() {
                           onCreate={handleCreateCategory}
                         />
 
-                        <ShiftRiskHint risk={composerForecast.risk} />
+                        <ShiftRiskHint
+                          risk={composerForecast.risk}
+                          leadDays={composerForecast.leadDays}
+                          deadline={deadlineValue || null}
+                        />
 
                         {!activeSpace && (
                           <div className="field field--share">
@@ -2447,6 +2459,19 @@ export default function App() {
                       <p className="shift-notice__detail">
                         “{shiftNotice.text}”
                       </p>
+                      <p className="shift-notice__detail">
+                        {shiftNoticeVerdict.chance} {shiftNoticeVerdict.meaning}
+                      </p>
+                      {shiftNoticeVerdict.shift && (
+                        <p className="shift-notice__detail">
+                          {shiftNoticeVerdict.shift}
+                          {shiftNoticeFinish
+                            ? ` A realistic finish date is ${formatForecastDate(
+                                shiftNoticeFinish,
+                              )}.`
+                            : ""}
+                        </p>
+                      )}
                     </div>
                     <button
                       className="shift-notice__close"

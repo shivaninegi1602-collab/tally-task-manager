@@ -878,6 +878,28 @@ const deadlineLongFormatter = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
 });
 
+const forecastDateFormatter = new Intl.DateTimeFormat(undefined, {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+});
+
+const forecastDateYearFormatter = new Intl.DateTimeFormat(undefined, {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+
+/** "Wed, Jan 7" — a short date for the forecast's realistic finish. */
+export function formatForecastDate(date: Date): string {
+  const formatter =
+    date.getFullYear() === new Date().getFullYear()
+      ? forecastDateFormatter
+      : forecastDateYearFormatter;
+  return formatter.format(date);
+}
+
 const deadlinePattern =
   /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2}))?)?$/;
 
