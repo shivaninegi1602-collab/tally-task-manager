@@ -238,18 +238,14 @@ export type ShiftTone = "calm" | "watch" | "warn";
 
 export interface PlainShiftVerdict {
   headline: string;
-  reason: string;
   tone: ShiftTone;
 }
 
 /**
- * Turn the model output into a sentence anyone can read at a glance. The exact
- * probability is deliberately left out; it lives behind "Why this?".
+ * One plain-English sentence about the date. No numbers, no explanation of how
+ * the estimate was made — just what a person needs to know at a glance.
  */
-export function plainShiftVerdict(
-  risk: ShiftRisk,
-  leadDays: number | null,
-): PlainShiftVerdict {
+export function plainShiftVerdict(risk: ShiftRisk): PlainShiftVerdict {
   const tone: ShiftTone = risk.willShift
     ? "warn"
     : risk.band === "moderate"
@@ -258,39 +254,21 @@ export function plainShiftVerdict(
 
   let headline: string;
   if (risk.band === "low") {
-    headline = "You’ll likely stick to this date.";
+    headline = "You’ll likely finish this on time.";
   } else if (risk.band === "moderate") {
     headline = risk.willShift
-      ? "This date might need to move."
-      : "This date should hold.";
+      ? "This one might slip."
+      : "This should be fine as it is.";
   } else if (risk.band === "high") {
-    headline = "There’s a good chance you’ll move this date.";
-  } else {
     headline = "You’ll probably move this date.";
-  }
-
-  let reason: string;
-  if (leadDays === null) {
-    reason = "Add a date to see how likely it is to move.";
-  } else if (leadDays <= 3) {
-    reason = "It’s due in a few days, so it’s easy to stay on top of.";
-  } else if (leadDays <= 7) {
-    reason = "It’s due this week, which keeps it fresh in mind.";
-  } else if (leadDays <= 14) {
-    reason = "It’s about two weeks away.";
   } else {
-    reason =
-      "It’s a long way off — and far-off dates are the ones people move most.";
+    headline = "You’re very likely to move this date.";
   }
 
-  return { headline, reason, tone };
+  return { headline, tone };
 }
 
 /** A short, human sentence for UI. */
-export function describeShiftRisk(
-  risk: ShiftRisk,
-  leadDays: number | null = null,
-): string {
-  const plain = plainShiftVerdict(risk, leadDays);
-  return `${plain.headline} ${plain.reason}`;
+export function describeShiftRisk(risk: ShiftRisk): string {
+  return plainShiftVerdict(risk).headline;
 }

@@ -3,14 +3,13 @@ import { UndoIcon } from "./Icons";
 
 interface ShiftRiskHintProps {
   risk: ShiftRisk | null;
-  leadDays: number | null;
 }
 
 /**
- * Live creation-time forecast shown in the new-task form. The headline is a
- * plain sentence; the number and model details stay behind "Why this?".
+ * Live creation-time forecast shown in the new-task form. It says, in everyday
+ * words, whether the date is likely to hold or move — nothing else.
  */
-export default function ShiftRiskHint({ risk, leadDays }: ShiftRiskHintProps) {
+export default function ShiftRiskHint({ risk }: ShiftRiskHintProps) {
   if (!risk) {
     return (
       <div className="shift-risk shift-risk--empty">
@@ -20,9 +19,7 @@ export default function ShiftRiskHint({ risk, leadDays }: ShiftRiskHintProps) {
     );
   }
 
-  const plain = plainShiftVerdict(risk, leadDays);
-  const chance =
-    risk.percent < 1 ? "less than 1%" : `${Math.round(risk.percent)}%`;
+  const plain = plainShiftVerdict(risk);
 
   return (
     <div className={`shift-risk is-${plain.tone}`}>
@@ -31,25 +28,6 @@ export default function ShiftRiskHint({ risk, leadDays }: ShiftRiskHintProps) {
       </span>
       <div className="shift-risk__body">
         <p className="shift-risk__headline">{plain.headline}</p>
-        <p className="shift-risk__reason">{plain.reason}</p>
-        <details className="shift-risk__why">
-          <summary>Why this?</summary>
-          <p>
-            Based on tasks like this one, there’s about a {chance} chance you
-            move the date.
-          </p>
-          <ul>
-            <li>Dates further ahead are moved more often.</li>
-            <li>Urgent tasks are moved less often.</li>
-            <li>Tasks that repeat are moved a little less often.</li>
-          </ul>
-          {risk.clamped && (
-            <p className="shift-risk__fineprint">
-              This date is far enough out that the estimate is only a rough
-              guide.
-            </p>
-          )}
-        </details>
       </div>
     </div>
   );

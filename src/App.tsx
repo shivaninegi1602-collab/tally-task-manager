@@ -372,7 +372,7 @@ export default function App() {
   }
 
   const shiftNoticeVerdict = shiftNotice
-    ? plainShiftVerdict(shiftNotice.risk, shiftNotice.leadDays)
+    ? plainShiftVerdict(shiftNotice.risk)
     : null;
 
   const visibleTasks = useMemo(() => {
@@ -2265,10 +2265,7 @@ export default function App() {
                           onCreate={handleCreateCategory}
                         />
 
-                        <ShiftRiskHint
-                          risk={composerForecast.risk}
-                          leadDays={composerForecast.leadDays}
-                        />
+                        <ShiftRiskHint risk={composerForecast.risk} />
 
                         {!activeSpace && (
                           <div className="field field--share">
@@ -2448,7 +2445,7 @@ export default function App() {
                         {shiftNoticeVerdict.headline}
                       </p>
                       <p className="shift-notice__detail">
-                        “{shiftNotice.text}” · {shiftNoticeVerdict.reason}
+                        “{shiftNotice.text}”
                       </p>
                     </div>
                     <button
