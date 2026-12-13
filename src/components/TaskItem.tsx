@@ -10,16 +10,13 @@ import {
   formatHistoryDate,
   MAX_REPEAT_EVERY,
   MIN_REPEAT_EVERY,
-  NO_CATEGORY_LABEL,
   NO_PRIORITY_LABEL,
   normalizeDeadline,
-  parseCategory,
   parsePriority,
   PRIORITIES,
   PRIORITY_LABELS,
   REPEAT_UNIT_LABELS,
   REPEAT_UNITS,
-  TASK_CATEGORIES,
   type RepeatUnit,
   type TaskCategory,
   type SharedEditScope,
@@ -30,6 +27,7 @@ import {
   type TaskTiming,
 } from "../lib/storage";
 import type { SpaceMember } from "../lib/api";
+import CategorySelect from "./CategorySelect";
 import {
   CalendarIcon,
   NoteIcon,
@@ -45,6 +43,9 @@ interface TaskItemProps {
   /** Seconds left before a finished task settles into history. */
   completionSecondsLeft?: number | null;
   showAuthors?: boolean;
+  /** Category choices offered while editing. */
+  categories?: readonly string[];
+  onCreateCategory?: (name: string) => void;
   members?: SpaceMember[];
   canAssign?: boolean;
   currentUserId?: string | null;
@@ -74,6 +75,8 @@ export default function TaskItem({
   task,
   completionSecondsLeft = null,
   showAuthors = false,
+  categories = [],
+  onCreateCategory,
   members = [],
   canAssign = false,
   currentUserId = null,
@@ -836,26 +839,14 @@ export default function TaskItem({
                 </select>
               </label>
 
-              <label className="field field--category">
-                <span className="field__label">Category</span>
-                <select
-                  className="field__input"
-                  value={draft.category ?? ""}
-                  onChange={(event) =>
-                    setDraft((current) => ({
-                      ...current,
-                      category: parseCategory(event.target.value),
-                    }))
-                  }
-                >
-                  <option value="">{NO_CATEGORY_LABEL}</option>
-                  {TASK_CATEGORIES.map((category) => (
-                    <option key={category} value={category}>
-                      {category}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <CategorySelect
+                value={draft.category}
+                categories={categories}
+                onChange={(category) =>
+                  setDraft((current) => ({ ...current, category }))
+                }
+                onCreate={onCreateCategory ?? (() => {})}
+              />
 
               <div className="field field--repeat">
                 <span className="field__label">Repeat</span>

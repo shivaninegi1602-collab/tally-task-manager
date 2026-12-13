@@ -1,4 +1,5 @@
 import {
+  parseCategories,
   parseHistory,
   parseSharedInfo,
   parseTasks,
@@ -572,6 +573,7 @@ export async function fetchData(spaceId: string | null = null): Promise<TallyDat
   return {
     tasks: parseTasks(payload.tasks),
     history: parseHistory(payload.history),
+    categories: parseCategories(payload.categories),
   };
 }
 

@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import DashboardView from "./components/DashboardView";
+import CategorySelect from "./components/CategorySelect";
 import HistoryDialog from "./components/HistoryDialog";
 import AuthScreen from "./components/AuthScreen";
 import DeleteSharedDialog from "./components/DeleteSharedDialog";
@@ -37,6 +38,7 @@ import {
 import {
   MAX_HISTORY,
   MAX_PROGRESS_NOTES,
+  MAX_CUSTOM_CATEGORIES,
   appendActivity,
   clearLegacyData,
   createActivity,
@@ -48,11 +50,11 @@ import {
   describeTiming,
   formatToday,
   MAX_REPEAT_EVERY,
+  mergeCategories,
   MIN_REPEAT_EVERY,
-  NO_CATEGORY_LABEL,
   NO_PRIORITY_LABEL,
+  normalizeCategoryName,
   normalizeDeadline,
-  parseCategory,
   parseDeadlineDate,
   parsePriority,
   PRIORITIES,
@@ -61,7 +63,6 @@ import {
   REPEAT_UNIT_LABELS,
   REPEAT_UNITS,
   rolloverRecurringTasks,
-  TASK_CATEGORIES,
   type Filter,
   type HistoryEntry,
   type RepeatUnit,
@@ -98,7 +99,11 @@ import {
   type SpaceMember,
   type ThemePreference,
 } from "./lib/api";
-import { scoreDraftShiftRisk, type ShiftRisk } from "./lib/shiftRisk";
+import {
+  plainShiftVerdict,
+  scoreDraftShiftRisk,
+  type ShiftRisk,
+} from "./lib/shiftRisk";
 import {
   applyTheme,
   cacheTheme,
@@ -297,6 +302,7 @@ export default function App() {
   const [priorityValue, setPriorityValue] = useState<TaskPriority>(DEFAULT_PRIORITY);
   const [categoryValue, setCategoryValue] =
     useState<TaskCategory>(DEFAULT_CATEGORY);
+  const [customCategories, setCustomCategories] = useState<string[]>([]);
   const [assigneeValue, setAssigneeValue] = useState("");
   const [shareValue, setShareValue] = useState("");
   const [shareRecipients, setShareRecipients] = useState<string[]>([]);
@@ -341,6 +347,33 @@ export default function App() {
       ),
     [deadlineValue, priorityValue, repeatValue, now],
   );
+
+  // Built-in categories, the ones this list added, and any category already in
+  // use — so older tasks never end up with a value that cannot be picked again.
+  const categoryOptions = useMemo(
+    () =>
+      mergeCategories(customCategories, [
+        ...tasks.map((task) => task.category),
+        ...history.map((entry) => entry.category),
+      ]),
+    [customCategories, tasks, history],
+  );
+
+  function handleCreateCategory(name: string) {
+    const cleaned = normalizeCategoryName(name);
+    if (!cleaned) return;
+    setCustomCategories((current) =>
+      current.some(
+        (existing) => existing.toLowerCase() === cleaned.toLowerCase(),
+      )
+        ? current
+        : [...current, cleaned].slice(0, MAX_CUSTOM_CATEGORIES),
+    );
+  }
+
+  const shiftNoticeVerdict = shiftNotice
+    ? plainShiftVerdict(shiftNotice.risk, shiftNotice.leadDays)
+    : null;
 
   const visibleTasks = useMemo(() => {
     let filtered = tasks;
@@ -614,6 +647,7 @@ export default function App() {
     if (!user) {
       setTasks([]);
       setHistory([]);
+      setCustomCategories([]);
       setReady(false);
       setDataKey(null);
       return;
@@ -648,6 +682,7 @@ export default function App() {
         if (cancelled) return;
         setTasks(next.tasks);
         setHistory(next.history);
+        setCustomCategories(next.categories ?? []);
         setDataKey(key);
         setReady(true);
       } catch (error) {
@@ -671,6 +706,7 @@ export default function App() {
         if (legacy) {
           setTasks(legacy.tasks);
           setHistory(legacy.history);
+          setCustomCategories(legacy.categories ?? []);
         }
         setStorageError(true);
         setDataKey(key);
@@ -691,7 +727,7 @@ export default function App() {
 
     const spaceId = activeSpaceId;
     const timer = window.setTimeout(() => {
-      saveData({ tasks, history }, spaceId)
+      saveData({ tasks, history, categories: customCategories }, spaceId)
         .then(() => {
           if (spaceId === null) clearLegacyData();
           setStorageError(false);
@@ -715,17 +751,36 @@ export default function App() {
 
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tasks, history, ready, user, dataKey, spaceKey, activeSpaceId]);
+  }, [
+    tasks,
+    history,
+    customCategories,
+    ready,
+    user,
+    dataKey,
+    spaceKey,
+    activeSpaceId,
+  ]);
 
   useEffect(() => {
     if (!user || !ready || dataKey !== spaceKey) return;
 
     const spaceId = activeSpaceId;
-    const handlePageHide = () => flushData({ tasks, history }, spaceId);
+    const handlePageHide = () =>
+      flushData({ tasks, history, categories: customCategories }, spaceId);
     window.addEventListener("pagehide", handlePageHide);
 
     return () => window.removeEventListener("pagehide", handlePageHide);
-  }, [tasks, history, ready, user, dataKey, spaceKey, activeSpaceId]);
+  }, [
+    tasks,
+    history,
+    customCategories,
+    ready,
+    user,
+    dataKey,
+    spaceKey,
+    activeSpaceId,
+  ]);
 
   // Keep shared-task status fresh while the owner waits for people to accept,
   // or while someone completes their own copy. Only the `shared` metadata is
@@ -848,6 +903,7 @@ export default function App() {
     setUser(null);
     setTasks([]);
     setHistory([]);
+    setCustomCategories([]);
     setReady(false);
     setDataKey(null);
     setStorageError(false);
@@ -872,7 +928,10 @@ export default function App() {
     if (spaceId === activeSpaceId) return;
 
     if (user && ready && dataKey === spaceKey) {
-      void saveData({ tasks, history }, activeSpaceId).catch(() => {
+      void saveData(
+        { tasks, history, categories: customCategories },
+        activeSpaceId,
+      ).catch(() => {
         // The switch should still happen if the last save fails.
       });
     }
@@ -974,6 +1033,7 @@ export default function App() {
       const data = await fetchData(activeSpaceId);
       setTasks(data.tasks);
       setHistory(data.history);
+      setCustomCategories(data.categories ?? []);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) expireSession();
     }
@@ -1001,7 +1061,10 @@ export default function App() {
 
     if (ready && dataKey === spaceKey) {
       try {
-        await saveData({ tasks, history }, activeSpaceId);
+        await saveData(
+          { tasks, history, categories: customCategories },
+          activeSpaceId,
+        );
       } catch {
         // The server may already be gone; signing out should still work.
       }
@@ -1016,6 +1079,7 @@ export default function App() {
     setUser(null);
     setTasks([]);
     setHistory([]);
+    setCustomCategories([]);
     setReady(false);
     setDataKey(null);
     setStorageError(false);
@@ -2194,23 +2258,12 @@ export default function App() {
                           </select>
                         </label>
 
-                        <label className="field field--category">
-                          <span className="field__label">Category</span>
-                          <select
-                            className="field__input"
-                            value={categoryValue ?? ""}
-                            onChange={(event) =>
-                              setCategoryValue(parseCategory(event.target.value))
-                            }
-                          >
-                            <option value="">{NO_CATEGORY_LABEL}</option>
-                            {TASK_CATEGORIES.map((category) => (
-                              <option key={category} value={category}>
-                                {category}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
+                        <CategorySelect
+                          value={categoryValue}
+                          categories={categoryOptions}
+                          onChange={setCategoryValue}
+                          onCreate={handleCreateCategory}
+                        />
 
                         <ShiftRiskHint
                           risk={composerForecast.risk}
@@ -2378,10 +2431,12 @@ export default function App() {
                   )}
                 </section>
 
-                {shiftNotice && (
+                {shiftNotice && shiftNoticeVerdict && (
                   <div
                     className={`shift-notice${
-                      shiftNotice.risk.willShift ? " is-warn" : " is-calm"
+                      shiftNoticeVerdict.tone === "warn"
+                        ? " is-warn"
+                        : " is-calm"
                     }`}
                     role="status"
                   >
@@ -2390,15 +2445,10 @@ export default function App() {
                     </span>
                     <div className="shift-notice__body">
                       <p className="shift-notice__headline">
-                        {shiftNotice.risk.willShift
-                          ? "You’ll probably shift this date."
-                          : "Likely to stay on schedule."}
+                        {shiftNoticeVerdict.headline}
                       </p>
                       <p className="shift-notice__detail">
-                        “{shiftNotice.text}” · {shiftNotice.risk.percent}%
-                        reschedule risk ({shiftNotice.risk.band}) ·{" "}
-                        {shiftNotice.leadDays} day
-                        {shiftNotice.leadDays === 1 ? "" : "s"} of lead time
+                        “{shiftNotice.text}” · {shiftNoticeVerdict.reason}
                       </p>
                     </div>
                     <button
@@ -2463,6 +2513,8 @@ export default function App() {
                         task={task}
                         completionSecondsLeft={completionSecondsLeft(task, now)}
                         showAuthors={showAuthors}
+                        categories={categoryOptions}
+                        onCreateCategory={handleCreateCategory}
                         members={activeSpace?.members}
                         canAssign={showAuthors && isSpaceOwner}
                         currentUserId={user.id}

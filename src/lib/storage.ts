@@ -33,21 +33,31 @@ export interface TaskActivity {
 export type Priority = "low" | "medium" | "high" | "urgent";
 export type TaskPriority = Priority | null;
 /**
- * Work areas from the todo-analysis dataset. A task can be filed under one of
- * these, or left uncategorized.
+ * A starting set of everyday work and life areas. People can add their own on
+ * top of these, and a task can also be left uncategorized.
  */
-export const TASK_CATEGORIES = [
-  "Quality Assurance",
-  "Data Engineering & AI",
-  "Finance & Compliance",
-  "Operations",
-  "Software Engineering",
-  "Product Design",
-  "DevOps & Infrastructure",
-  "Marketing & Content",
+export const DEFAULT_CATEGORIES = [
+  "Admin & Email",
+  "Meetings",
+  "Deep Work",
+  "Clients",
+  "Money & Bills",
+  "Learning",
+  "Hiring & People",
+  "Sales & Marketing",
+  "Home & Chores",
+  "Errands & Shopping",
+  "Health",
+  "Family & Kids",
+  "Friends & Social",
+  "Travel",
+  "Appointments",
+  "Hobbies",
 ] as const;
-export type Category = (typeof TASK_CATEGORIES)[number];
+export type Category = string;
 export type TaskCategory = Category | null;
+export const MAX_CATEGORY_LENGTH = 40;
+export const MAX_CUSTOM_CATEGORIES = 60;
 /**
  * How a task's date and time should be read. A deadline is the latest moment
  * to finish something; a scheduled task is meant to be done at that moment,
@@ -174,6 +184,8 @@ export type Filter = "all" | "active" | "completed" | "overdue";
 export interface TallyData {
   tasks: Task[];
   history: HistoryEntry[];
+  /** Custom category names this list has added, on top of the defaults. */
+  categories?: string[];
 }
 
 export const MAX_HISTORY = 1000;
@@ -183,7 +195,7 @@ export const MAX_ACTIVITY = 300;
 /** Tasks start without a priority; it can be added or changed later. */
 export const DEFAULT_PRIORITY: TaskPriority = null;
 export const NO_PRIORITY_LABEL = "No priority";
-/** Tasks start without a category; it can be chosen from `TASK_CATEGORIES`. */
+/** Tasks start without a category; it can be chosen from the category list. */
 export const DEFAULT_CATEGORY: TaskCategory = null;
 export const NO_CATEGORY_LABEL = "No category";
 export const REPEAT_UNITS: readonly RepeatUnit[] = ["day", "week", "month"];
@@ -208,8 +220,8 @@ export const PRIORITY_LABELS: Record<Priority, string> = {
 };
 
 const PRIORITY_SET: ReadonlySet<string> = new Set(PRIORITIES);
-const CATEGORY_BY_NORMALIZED: ReadonlyMap<string, Category> = new Map(
-  TASK_CATEGORIES.map((category) => [category.toLowerCase(), category]),
+const DEFAULT_CATEGORY_BY_NORMALIZED: ReadonlyMap<string, string> = new Map(
+  DEFAULT_CATEGORIES.map((category) => [category.toLowerCase(), category]),
 );
 const ACTIVITY_TYPES: ReadonlySet<ActivityType> = new Set([
   "created",
@@ -253,10 +265,62 @@ export function parsePriority(value: unknown): TaskPriority {
   return PRIORITY_SET.has(normalized) ? (normalized as Priority) : null;
 }
 
+/** Clean a category name, keeping custom names but tidying their spelling. */
+export function normalizeCategoryName(value: unknown): TaskCategory {
+  if (typeof value !== "string") return null;
+  const collapsed = value
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, MAX_CATEGORY_LENGTH);
+  if (!collapsed) return null;
+  return (
+    DEFAULT_CATEGORY_BY_NORMALIZED.get(collapsed.toLowerCase()) ?? collapsed
+  );
+}
+
 /** Missing or unrecognized values mean the task has no category set. */
 export function parseCategory(value: unknown): TaskCategory {
-  if (typeof value !== "string") return null;
-  return CATEGORY_BY_NORMALIZED.get(value.trim().toLowerCase()) ?? null;
+  return normalizeCategoryName(value);
+}
+
+/** One list of category choices: the built-in set first, then custom names. */
+export function mergeCategories(
+  custom: readonly unknown[],
+  extra: readonly unknown[] = [],
+): string[] {
+  const seen = new Set<string>();
+  const list: string[] = [];
+
+  for (const raw of [...DEFAULT_CATEGORIES, ...custom, ...extra]) {
+    const name = normalizeCategoryName(raw);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push(name);
+  }
+
+  return list;
+}
+
+/** Parse the saved custom-category list, dropping bad or duplicate entries. */
+export function parseCategories(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+
+  const seen = new Set<string>();
+  const list: string[] = [];
+
+  for (const raw of value) {
+    const name = normalizeCategoryName(raw);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push(name);
+    if (list.length >= MAX_CUSTOM_CATEGORIES) break;
+  }
+
+  return list;
 }
 
 /** Older saves only had deadlines, so anything else falls back to `deadline`. */

@@ -1,4 +1,4 @@
-import type { ShiftRisk } from "../lib/shiftRisk";
+import { plainShiftVerdict, type ShiftRisk } from "../lib/shiftRisk";
 import { UndoIcon } from "./Icons";
 
 interface ShiftRiskHintProps {
@@ -7,61 +7,49 @@ interface ShiftRiskHintProps {
 }
 
 /**
- * Live creation-time forecast shown in the new-task form. It mirrors the model
- * card: lead time dominates, urgency and recurrence reduce risk.
+ * Live creation-time forecast shown in the new-task form. The headline is a
+ * plain sentence; the number and model details stay behind "Why this?".
  */
 export default function ShiftRiskHint({ risk, leadDays }: ShiftRiskHintProps) {
   if (!risk) {
     return (
       <div className="shift-risk shift-risk--empty">
-        <span className="shift-risk__eyebrow">Reschedule forecast</span>
-        <p className="shift-risk__verdict">
-          Add a date and time to estimate whether this task slips.
-        </p>
+        <span className="shift-risk__eyebrow">Will this date slip?</span>
+        <p className="shift-risk__headline">Add a date and time to find out.</p>
       </div>
     );
   }
 
-  const tone = risk.willShift
-    ? "warn"
-    : risk.band === "moderate"
-      ? "watch"
-      : "calm";
-
-  const verdict = risk.willShift
-    ? "You’ll probably shift this date."
-    : risk.band === "moderate"
-      ? "This one could slip — worth a glance."
-      : "Likely to stay on schedule.";
-
-  const leadLabel =
-    leadDays === null
-      ? ""
-      : `${leadDays} day${leadDays === 1 ? "" : "s"} of lead time · `;
+  const plain = plainShiftVerdict(risk, leadDays);
+  const chance =
+    risk.percent < 1 ? "less than 1%" : `${Math.round(risk.percent)}%`;
 
   return (
-    <div className={`shift-risk is-${tone}`}>
+    <div className={`shift-risk is-${plain.tone}`}>
       <span className="shift-risk__icon" aria-hidden="true">
         <UndoIcon />
       </span>
       <div className="shift-risk__body">
-        <div className="shift-risk__head">
-          <span className="shift-risk__eyebrow">Reschedule forecast</span>
-          <span className="shift-risk__value">
-            {risk.percent}% · {risk.band}
-          </span>
-        </div>
-        <p className="shift-risk__verdict">{verdict}</p>
-        <div className="shift-risk__meter" aria-hidden="true">
-          <span
-            style={{ width: `${Math.min(100, Math.max(3, risk.percent))}%` }}
-          />
-        </div>
-        <p className="shift-risk__detail">
-          {leadLabel}
-          {risk.bandDescription}
-          {risk.clamped ? " · input clamped to training range" : ""}
-        </p>
+        <p className="shift-risk__headline">{plain.headline}</p>
+        <p className="shift-risk__reason">{plain.reason}</p>
+        <details className="shift-risk__why">
+          <summary>Why this?</summary>
+          <p>
+            Based on tasks like this one, there’s about a {chance} chance you
+            move the date.
+          </p>
+          <ul>
+            <li>Dates further ahead are moved more often.</li>
+            <li>Urgent tasks are moved less often.</li>
+            <li>Tasks that repeat are moved a little less often.</li>
+          </ul>
+          {risk.clamped && (
+            <p className="shift-risk__fineprint">
+              This date is far enough out that the estimate is only a rough
+              guide.
+            </p>
+          )}
+        </details>
       </div>
     </div>
   );

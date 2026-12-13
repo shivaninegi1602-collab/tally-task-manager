@@ -42,6 +42,8 @@ interface Session {
 interface TallyState {
   tasks: unknown[];
   history: unknown[];
+  /** Custom category names for this list, on top of the built-in set. */
+  categories: string[];
 }
 
 interface SpaceRequestRecord {
@@ -222,20 +224,30 @@ const PRIORITIES: ReadonlySet<string> = new Set<Priority>([
   "urgent",
 ]);
 
-/** The same category list the client uses, kept here so saved data stays clean. */
-const CATEGORIES = [
-  "Quality Assurance",
-  "Data Engineering & AI",
-  "Finance & Compliance",
-  "Operations",
-  "Software Engineering",
-  "Product Design",
-  "DevOps & Infrastructure",
-  "Marketing & Content",
+/** The built-in category list, mirrored from the client to tidy saved names. */
+const DEFAULT_CATEGORIES = [
+  "Admin & Email",
+  "Meetings",
+  "Deep Work",
+  "Clients",
+  "Money & Bills",
+  "Learning",
+  "Hiring & People",
+  "Sales & Marketing",
+  "Home & Chores",
+  "Errands & Shopping",
+  "Health",
+  "Family & Kids",
+  "Friends & Social",
+  "Travel",
+  "Appointments",
+  "Hobbies",
 ] as const;
-const CATEGORY_BY_NORMALIZED: ReadonlyMap<string, string> = new Map(
-  CATEGORIES.map((category) => [category.toLowerCase(), category]),
+const DEFAULT_CATEGORY_BY_NORMALIZED: ReadonlyMap<string, string> = new Map(
+  DEFAULT_CATEGORIES.map((category) => [category.toLowerCase(), category]),
 );
+const MAX_CATEGORY_LENGTH = 40;
+const MAX_CUSTOM_CATEGORIES = 60;
 
 const MIME_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
@@ -271,7 +283,7 @@ function scryptAsync(
 /* ---------- Data store ---------- */
 
 function emptyState(): TallyState {
-  return { tasks: [], history: [] };
+  return { tasks: [], history: [], categories: [] };
 }
 
 function emptyStore(): Store {
@@ -300,7 +312,33 @@ function normalizePriority(value: unknown): TaskPriority {
 
 function normalizeCategory(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  return CATEGORY_BY_NORMALIZED.get(value.trim().toLowerCase()) ?? null;
+  const collapsed = value
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, MAX_CATEGORY_LENGTH);
+  if (!collapsed) return null;
+  return (
+    DEFAULT_CATEGORY_BY_NORMALIZED.get(collapsed.toLowerCase()) ?? collapsed
+  );
+}
+
+function normalizeCategoryList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+
+  const seen = new Set<string>();
+  const list: string[] = [];
+
+  for (const raw of value) {
+    const name = normalizeCategory(raw);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push(name);
+    if (list.length >= MAX_CUSTOM_CATEGORIES) break;
+  }
+
+  return list;
 }
 
 function normalizeTiming(value: unknown): "deadline" | "scheduled" {
@@ -358,8 +396,9 @@ function sanitizeState(value: unknown): TallyState {
   const history = Array.isArray(record.history)
     ? record.history.slice(0, MAX_HISTORY).map(normalizeHistoryRecord)
     : [];
+  const categories = normalizeCategoryList(record.categories);
 
-  return { tasks, history };
+  return { tasks, history, categories };
 }
 
 function isUserRecord(value: unknown): value is UserRecordLike {

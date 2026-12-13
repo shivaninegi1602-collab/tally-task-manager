@@ -56,8 +56,8 @@ npm run preview    # Preview the production build (run the API separately)
 - Set a task to repeat every N days, weeks, or months. A repeat needs a date and time to anchor its schedule, and reminders appear as a badge on the task row
 - When the next occurrence starts, the current one moves to **History** — completed if you finished it, or **Missed** if you did not — and the task resets to the new occurrence
 - Optionally give a task a priority of **Low**, **Medium**, **High**, or **Urgent**; tasks start with **No priority**, and any priority set is shown as a badge on the task row and in its saved history snapshot
-- File a task under one of the dataset categories from the analysis model — **Quality Assurance**, **Data Engineering & AI**, **Finance & Compliance**, **Operations**, **Software Engineering**, **Product Design**, **DevOps & Infrastructure**, or **Marketing & Content** — or leave it as **No category**. The category is editable from the task's pencil editor and is shown as a badge on the row and in History
-- Get a **reschedule forecast** while creating a task: the app scores how likely you are to shift the date from the lead time, priority, and repeat, shows the probability and band live, and after you add the task says **You’ll probably shift this date** when the model expects a slip
+- File a task under an everyday **category** — work areas like **Admin & Email**, **Meetings**, **Deep Work**, and **Clients**, or life areas like **Home & Chores**, **Health**, and **Family & Kids** — or add your own with **+ New category…**. Leave it as **No category** if you prefer. The category is editable from the task's pencil editor and is shown as a badge on the row and in History
+- Get a **reschedule forecast** while creating a task: the app says in plain words whether the date will hold or likely move, based on the lead time, priority, and repeat; open **Why this?** to see the estimated chance, and after you add the task a banner repeats the verdict
 - Tasks are ordered by the nearest time first, whether that time is a deadline or a planned moment; tasks without a time follow, and completed tasks settle below the open ones. Priority is shown as a badge but does not change this order
 - Drag a task's progress slider to preview a new value; nothing is saved or logged until you press **Save progress** (or **Discard** to go back). Reaching 100% and saving completes the task
 - Saved progress is a floor: the slider starts at the saved percentage and can only move forward, so a logged step cannot be undone by accident. Reopen a task to reset it
@@ -106,8 +106,9 @@ Everyday items (school or work) and chores (cutting nails every 7 days) can come
 Tally includes a small, dependency-free model that predicts whether a task you just created will end up being rescheduled. It answers one question at creation time: *will I shift this date?*
 
 - The model uses only fields already on the new-task form: **lead time** (date − now), **priority**, and whether/how the task **repeats**. It never uses the outcome, so the number stays honest. The task **category** is saved with the task but is not an input to this version of the model.
-- With a date and time chosen, the composer shows a live **Reschedule forecast** with a probability, a low/moderate/high/very-high band, and a short verdict. Changing the date or priority updates it immediately.
-- After you add the task, a banner repeats the verdict — **You’ll probably shift this date.** when the model expects a slip, or **Likely to stay on schedule.** otherwise. Dismiss it with ×.
+- With a date and time chosen, the composer shows a live forecast in plain words — **You’ll likely stick to this date.**, **This date might need to move.**, or similar. Changing the date or priority updates it immediately.
+- A **Why this?** link explains the estimate, including the probability (for example, *about a 26% chance you move the date*). The number stays hidden until you ask for it, so the everyday message stays simple.
+- After you add the task, a banner repeats the same plain verdict. Dismiss it with ×.
 - Lead time dominates: long horizons are much more likely to slip, while **Urgent** priority and repeating tasks are more protected.
 - Tasks without a date get no forecast, because the model was never trained on undated tasks and there is no date to shift.
 
@@ -117,23 +118,25 @@ The model and its evaluation live in `todo-analysis/model/` (`MODEL_CARD.md`, `m
 
 ## Categories
 
-Tasks can be filed under the same eight work areas used by the shift-analysis dataset:
+Tasks can be filed under a starting set of everyday work and life areas, or under a category of your own:
 
-| Category |
-|---|
-| Quality Assurance |
-| Data Engineering & AI |
-| Finance & Compliance |
-| Operations |
-| Software Engineering |
-| Product Design |
-| DevOps & Infrastructure |
-| Marketing & Content |
+| Work | Life |
+|---|---|
+| Admin & Email | Home & Chores |
+| Meetings | Errands & Shopping |
+| Deep Work | Health |
+| Clients | Family & Kids |
+| Money & Bills | Friends & Social |
+| Learning | Travel |
+| Hiring & People | Appointments |
+| Sales & Marketing | Hobbies |
 
 - Categories are optional: a task starts with **No category**.
 - Pick one in the composer's **Details** panel or in the task's pencil editor.
+- To add your own, choose **+ New category…** in the dropdown and type a name. It is saved with the current list and offered from then on.
 - The category appears as a violet badge on the task row and in the saved **History** snapshot.
-- Existing tasks and older saves load as **No category**; nothing is lost.
+- Categories are saved per list, so a shared list can have its own set. Every list always has the built-in options.
+- Existing tasks keep whatever category they already had; older saves with no category load as **No category**.
 
 The reschedule forecast does **not** use the category yet. The shipped model was trained before Tally had this field, and on the synthetic dataset the category barely moved the shift rate (24.7%–28.5% per category against a 26.7% base rate). It becomes useful once the model is retrained on real task history, because the field is now saved with every task.
 
