@@ -233,6 +233,23 @@ export function scoreDraftShiftRisk(
   };
 }
 
+/** Rebuilds a forecast for a probability adjusted by what Tally has learned. */
+export function shiftRiskWithProbability(
+  risk: ShiftRisk,
+  probability: number,
+): ShiftRisk {
+  const bounded = Math.min(0.999, Math.max(0.001, probability));
+  const band = bandFor(bounded);
+  return {
+    ...risk,
+    probability: Number(bounded.toFixed(4)),
+    percent: Number((bounded * 100).toFixed(1)),
+    band: band.label,
+    bandDescription: band.description,
+    willShift: bounded >= risk.threshold,
+  };
+}
+
 /** Simple, everyday wording for the forecast, shared by the form and banner. */
 export type ShiftTone = "calm" | "watch" | "warn";
 
@@ -286,6 +303,7 @@ export function realisticFinishDate(
 export function plainShiftVerdict(
   risk: ShiftRisk,
   leadDays: number | null,
+  shiftDaysOverride?: number | null,
 ): PlainShiftVerdict {
   const tone: ShiftTone = risk.willShift
     ? "warn"
@@ -330,7 +348,11 @@ export function plainShiftVerdict(
     }
   }
 
-  const shiftDays = risk.willShift ? typicalShiftDays(leadDays) : null;
+  const shiftDays = risk.willShift
+    ? shiftDaysOverride === undefined
+      ? typicalShiftDays(leadDays)
+      : shiftDaysOverride
+    : null;
   const shift =
     shiftDays === null
       ? null

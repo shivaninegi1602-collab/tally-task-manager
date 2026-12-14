@@ -1,5 +1,9 @@
 import { useEffect, useRef, type MouseEvent } from "react";
-import type { AuthUser, ThemePreference } from "../lib/api";
+import type {
+  AuthUser,
+  LearningSnapshot,
+  ThemePreference,
+} from "../lib/api";
 import ThemeSwitch from "./ThemeSwitch";
 import { CloseIcon, GoogleIcon, LogoutIcon } from "./Icons";
 
@@ -16,7 +20,13 @@ interface ProfileDialogProps {
   theme: ThemePreference;
   stats: ProfileStats;
   signingOut: boolean;
+  learning: LearningSnapshot | null;
+  learningBusy: boolean;
+  learningError: string;
   onThemeChange: (theme: ThemePreference) => void;
+  onLearningConsent: (consent: boolean) => void;
+  onDeleteLearning: () => void;
+  onExportLearning: () => void;
   onClose: () => void;
   onSignOut: () => void;
 }
@@ -37,7 +47,13 @@ export default function ProfileDialog({
   theme,
   stats,
   signingOut,
+  learning,
+  learningBusy,
+  learningError,
   onThemeChange,
+  onLearningConsent,
+  onDeleteLearning,
+  onExportLearning,
   onClose,
   onSignOut,
 }: ProfileDialogProps) {
@@ -73,6 +89,8 @@ export default function ProfileDialog({
   }
 
   const initial = user.username.charAt(0).toUpperCase();
+  const learningOn = user.learningConsent === true;
+  const learningSamples = learning?.personal?.total ?? 0;
 
   return (
     <dialog
@@ -187,6 +205,66 @@ export default function ProfileDialog({
               </p>
             </div>
             <ThemeSwitch value={theme} onChange={onThemeChange} />
+          </div>
+
+          <div className="profile-learning">
+            <div className="profile-learning__head">
+              <p className="profile-appearance__title">Smarter forecasts</p>
+              <span
+                className={`learning-status${learningOn ? " is-on" : ""}`}
+              >
+                {learningOn ? "On" : "Off"}
+              </span>
+            </div>
+            <p className="profile-appearance__hint">
+              Tally learns from your finished and moved tasks to improve dates,
+              chances, and suggestions. Your titles and notes stay private.
+            </p>
+            <p className="profile-learning__detail">
+              {learningOn
+                ? `Learned from ${learningSamples} of your tasks. ${
+                    learning?.sharedAvailable
+                      ? `Using common patterns from ${learning.contributors} people.`
+                      : "Common patterns appear once at least 3 people agree."
+                  }`
+                : "Learning is off. Tally uses its standard forecast only."}
+            </p>
+            {learningError && (
+              <p className="form-error" role="alert">
+                {learningError}
+              </p>
+            )}
+            <div className="profile-learning__actions">
+              {learningOn ? (
+                <>
+                  <button
+                    className="btn-ghost"
+                    type="button"
+                    onClick={onExportLearning}
+                    disabled={learningBusy || learningSamples === 0}
+                  >
+                    Download my data
+                  </button>
+                  <button
+                    className="btn-ghost"
+                    type="button"
+                    onClick={onDeleteLearning}
+                    disabled={learningBusy}
+                  >
+                    Delete data &amp; stop
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="btn-save"
+                  type="button"
+                  onClick={() => onLearningConsent(true)}
+                  disabled={learningBusy}
+                >
+                  Turn on learning
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

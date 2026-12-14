@@ -10,6 +10,10 @@ import {
   type TaskDraft,
   type TallyData,
 } from "./storage";
+import {
+  parseLearningProfile,
+  type LearningProfile,
+} from "./learning";
 
 export type ThemePreference = "light" | "dark" | "system";
 
@@ -22,6 +26,22 @@ export interface AuthUser {
   createdAt: number;
   googleConnected: boolean;
   avatarUrl: string | null;
+  /** Whether this person agreed to help improve forecasts. */
+  learningConsent: boolean;
+  /** When the consent choice was made, or null if never asked. */
+  learningDecidedAt: number | null;
+}
+
+export interface LearningSnapshot {
+  consent: boolean;
+  decidedAt: number | null;
+  /** This account's own counters, including private words and categories. */
+  personal: LearningProfile | null;
+  /** Counters shared by consenting accounts, with private parts removed. */
+  shared: LearningProfile | null;
+  contributors: number;
+  sharedAvailable: boolean;
+  updatedAt: number;
 }
 
 export interface AuthProviders {
@@ -146,6 +166,37 @@ function readUser(payload: unknown): AuthUser {
       typeof payload.user.avatarUrl === "string" && payload.user.avatarUrl
         ? payload.user.avatarUrl
         : null,
+    learningConsent: payload.user.learningConsent === true,
+    learningDecidedAt:
+      typeof payload.user.learningDecidedAt === "number" &&
+      payload.user.learningDecidedAt > 0
+        ? payload.user.learningDecidedAt
+        : null,
+  };
+}
+
+function readLearningSnapshot(payload: unknown): LearningSnapshot {
+  if (!isRecord(payload)) {
+    throw new ApiError("The server returned an unexpected learning profile.", 500);
+  }
+
+  return {
+    consent: payload.consent === true,
+    decidedAt:
+      typeof payload.decidedAt === "number" && payload.decidedAt > 0
+        ? payload.decidedAt
+        : null,
+    personal: parseLearningProfile(payload.personal),
+    shared: parseLearningProfile(payload.shared),
+    contributors:
+      typeof payload.contributors === "number" && payload.contributors > 0
+        ? Math.floor(payload.contributors)
+        : 0,
+    sharedAvailable: payload.sharedAvailable === true,
+    updatedAt:
+      typeof payload.updatedAt === "number" && payload.updatedAt > 0
+        ? payload.updatedAt
+        : 0,
   };
 }
 
@@ -295,6 +346,32 @@ export async function updateTheme(theme: ThemePreference): Promise<AuthUser> {
 
 export async function logout(): Promise<void> {
   await request("/api/auth/logout", { method: "POST" });
+}
+
+export async function fetchLearning(): Promise<LearningSnapshot> {
+  return readLearningSnapshot(await request("/api/learning"));
+}
+
+export async function setLearningConsent(
+  consent: boolean,
+): Promise<{ learning: LearningSnapshot; user: AuthUser }> {
+  const payload = await request("/api/learning/consent", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ consent }),
+  });
+
+  return {
+    learning: readLearningSnapshot(payload),
+    user: readUser(payload),
+  };
+}
+
+/** Deletes this account's learning data and stops further learning. */
+export async function deleteLearningData(): Promise<LearningSnapshot> {
+  return readLearningSnapshot(
+    await request("/api/learning", { method: "DELETE" }),
+  );
 }
 
 export async function fetchSpaces(): Promise<Space[]> {

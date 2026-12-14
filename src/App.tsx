@@ -48,6 +48,7 @@ import {
   DEFAULT_TIMING,
   describeRepeat,
   describeTiming,
+  calendarDayDifference,
   formatForecastDate,
   formatToday,
   MAX_REPEAT_EVERY,
@@ -82,19 +83,23 @@ import {
 import {
   ApiError,
   createSharedTask,
+  deleteLearningData,
   deleteSharedTask,
   fetchContacts,
   fetchData,
+  fetchLearning,
   fetchSession,
   fetchSharedTasks,
   fetchSpaces,
   flushData,
   logout,
   saveData,
+  setLearningConsent as saveLearningConsent,
   updateSharedCompletion,
   updateSharedDetails,
   updateTheme,
   type AuthUser,
+  type LearningSnapshot,
   type SharedTaskRequest,
   type Space,
   type SpaceMember,
@@ -106,6 +111,12 @@ import {
   scoreDraftShiftRisk,
   type ShiftRisk,
 } from "./lib/shiftRisk";
+import LearningConsentDialog from "./components/LearningConsentDialog";
+import {
+  buildLearningProfile,
+  personalizeShiftRisk,
+  type ForecastSuggestion,
+} from "./lib/learning";
 import {
   applyTheme,
   cacheTheme,
@@ -315,11 +326,18 @@ export default function App() {
   const [now, setNow] = useState(() => Date.now());
   const [announcement, setAnnouncement] = useState("");
   const [shiftNotice, setShiftNotice] = useState<{
+    taskId: string;
     text: string;
     risk: ShiftRisk;
     leadDays: number;
     deadline: string;
+    shiftDays: number | null;
+    suggestions: ForecastSuggestion[];
   } | null>(null);
+  const [learning, setLearning] = useState<LearningSnapshot | null>(null);
+  const [learningConsentOpen, setLearningConsentOpen] = useState(false);
+  const [learningBusy, setLearningBusy] = useState(false);
+  const [learningError, setLearningError] = useState("");
 
   const inputRef = useRef<HTMLInputElement>(null);
   const taskListRef = useRef<HTMLUListElement>(null);
@@ -337,19 +355,63 @@ export default function App() {
   const isSpaceOwner = activeSpace?.ownerId === user?.id;
   const pendingSharedCount = sharedRequests.incoming.length;
 
-  // Live reschedule forecast for the draft task, using the creation-time model.
-  const composerForecast = useMemo(
-    () =>
-      scoreDraftShiftRisk(
-        {
-          deadline: deadlineValue || null,
-          priority: priorityValue,
-          repeat: repeatValue,
-        },
+  // Personal counters are rebuilt from the open personal list. While a shared
+  // list is open, the last saved private profile stands in for it.
+  const personalLearning = useMemo(() => {
+    if (!user?.learningConsent) return null;
+    if (activeSpaceId !== null) return learning?.personal ?? null;
+    return buildLearningProfile(tasks, history);
+  }, [user?.learningConsent, activeSpaceId, learning?.personal, tasks, history]);
+
+  const sharedLearning = learning?.shared ?? null;
+
+  // Live reschedule forecast for the draft task. With consent, Tally blends
+  // what this person (and other consenting people) have seen into the base model.
+  const composerForecast = useMemo(() => {
+    const base = scoreDraftShiftRisk(
+      {
+        deadline: deadlineValue || null,
+        priority: priorityValue,
+        repeat: repeatValue,
+      },
+      now,
+    );
+    if (!base.risk || !user?.learningConsent) {
+      return { ...base, personalized: null };
+    }
+
+    const personalized = personalizeShiftRisk(
+      base.risk,
+      {
+        leadDays: base.leadDays,
+        deadline: deadlineValue || null,
+        priority: priorityValue,
+        category: categoryValue,
+        repeat: repeatValue,
+        timing: timingValue,
+        text: inputValue,
+        description: descriptionValue,
         now,
-      ),
-    [deadlineValue, priorityValue, repeatValue, now],
-  );
+      },
+      personalLearning,
+      sharedLearning,
+    );
+
+    return { ...base, risk: personalized.risk, personalized };
+  }, [
+    activeSpaceId,
+    categoryValue,
+    deadlineValue,
+    descriptionValue,
+    inputValue,
+    now,
+    personalLearning,
+    priorityValue,
+    repeatValue,
+    sharedLearning,
+    timingValue,
+    user?.learningConsent,
+  ]);
 
   // Built-in categories, the ones this list added, and any category already in
   // use — so older tasks never end up with a value that cannot be picked again.
@@ -375,7 +437,11 @@ export default function App() {
   }
 
   const shiftNoticeVerdict = shiftNotice
-    ? plainShiftVerdict(shiftNotice.risk, shiftNotice.leadDays)
+    ? plainShiftVerdict(
+        shiftNotice.risk,
+        shiftNotice.leadDays,
+        shiftNotice.shiftDays,
+      )
     : null;
   const shiftNoticeFinish =
     shiftNotice && shiftNoticeVerdict
@@ -652,6 +718,43 @@ export default function App() {
 
   useEffect(() => {
     if (!user) {
+      setLearning(null);
+      setLearningConsentOpen(false);
+      setLearningError("");
+      return;
+    }
+
+    let cancelled = false;
+    if (user.learningDecidedAt === null) {
+      setLearningConsentOpen(true);
+    }
+
+    fetchLearning()
+      .then((snapshot) => {
+        if (cancelled) return;
+        setLearning(snapshot);
+        setLearningError("");
+        if (snapshot.decidedAt === null) {
+          setLearningConsentOpen(true);
+        }
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof ApiError && error.status === 401) {
+          expireSession();
+          return;
+        }
+        setLearningError("Tally could not load the learning settings just now.");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user) {
       setTasks([]);
       setHistory([]);
       setCustomCategories([]);
@@ -726,8 +829,10 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+    // Only a different account should reload the lists. Profile changes such as
+    // toggling learning consent replace the user object but must not reset tasks.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, activeSpaceId]);
+  }, [user?.id, activeSpaceId]);
 
   useEffect(() => {
     if (!user || !ready || dataKey !== spaceKey) return;
@@ -926,6 +1031,10 @@ export default function App() {
     setAssigneeValue("");
     setShareValue("");
     setShareRecipients([]);
+    setLearning(null);
+    setLearningConsentOpen(false);
+    setLearningBusy(false);
+    setLearningError("");
     clearAnnouncement();
     resetSection();
     setAuthNotice("Your session expired. Please sign in again.");
@@ -1009,6 +1118,116 @@ export default function App() {
         }
         // Otherwise the choice stays for this browser until the next change.
       });
+  }
+
+  function handleLearningConsent(consent: boolean) {
+    if (!user || learningBusy) return;
+    const accountId = user.id;
+
+    setLearningBusy(true);
+    setLearningError("");
+    saveLearningConsent(consent)
+      .then(({ learning: snapshot, user: updated }) => {
+        setLearning(snapshot);
+        setUser((current) =>
+          current && current.id === accountId ? updated : current,
+        );
+        setLearningConsentOpen(false);
+        announce(
+          consent
+            ? "Learning from your own task history is on."
+            : "Learning from your task history is off.",
+        );
+      })
+      .catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 401) {
+          expireSession();
+          return;
+        }
+        setLearningError("Tally could not save that choice. Please try again.");
+      })
+      .finally(() => setLearningBusy(false));
+  }
+
+  function handleDeleteLearning() {
+    if (!user || learningBusy) return;
+    const accountId = user.id;
+
+    setLearningBusy(true);
+    setLearningError("");
+    deleteLearningData()
+      .then((snapshot) => {
+        setLearning(snapshot);
+        setUser((current) =>
+          current && current.id === accountId
+            ? {
+                ...current,
+                learningConsent: false,
+                learningDecidedAt: snapshot.decidedAt,
+              }
+            : current,
+        );
+        announce("Saved learning data was deleted.");
+      })
+      .catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 401) {
+          expireSession();
+          return;
+        }
+        setLearningError("Tally could not delete the learning data just now.");
+      })
+      .finally(() => setLearningBusy(false));
+  }
+
+  function handleExportLearning() {
+    if (!user || !learning?.personal) return;
+
+    const exportPayload = {
+      generatedAt: new Date().toISOString(),
+      username: user.username,
+      profile: learning.personal,
+    };
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(exportPayload, null, 2)], {
+        type: "application/json",
+      }),
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `tally-learning-${user.username}.json`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    announce("Your learning data was downloaded.");
+  }
+
+  function applyForecastSuggestion(
+    taskId: string,
+    suggestion: ForecastSuggestion,
+  ) {
+    const task = tasks.find((entry) => entry.id === taskId);
+    if (!task) return;
+
+    const draft: TaskDraft = {
+      text: task.text,
+      description: task.description,
+      deadline:
+        suggestion.kind === "date" ? suggestion.deadline : task.deadline,
+      timing: task.timing,
+      repeat: task.repeat,
+      priority:
+        suggestion.kind === "priority" ? suggestion.priority : task.priority,
+      category: task.category,
+    };
+
+    handleUpdate(taskId, draft);
+    setShiftNotice(null);
+    announce(
+      suggestion.kind === "date"
+        ? "Date updated to a more realistic one."
+        : "Priority updated to a better match.",
+    );
   }
 
   function handleSharingError(error: unknown) {
@@ -1127,10 +1346,28 @@ export default function App() {
     const repeat = deadline ? repeatValue : null;
 
     const now = Date.now();
-    const forecast = scoreDraftShiftRisk(
+    const baseForecast = scoreDraftShiftRisk(
       { deadline, priority: priorityValue, repeat },
       now,
     );
+    const forecast = baseForecast.risk
+      ? personalizeShiftRisk(
+          baseForecast.risk,
+          {
+            leadDays: baseForecast.leadDays,
+            deadline,
+            priority: priorityValue,
+            category: categoryValue,
+            repeat,
+            timing: timingValue,
+            text,
+            description: descriptionValue.trim(),
+            now,
+          },
+          personalLearning,
+          sharedLearning,
+        )
+      : null;
     const recipients = activeSpace
       ? []
       : mergeRecipients(shareRecipients, shareValue);
@@ -1172,6 +1409,9 @@ export default function App() {
       repeat,
       priority: priorityValue,
       category: categoryValue,
+      originalDeadline: deadline,
+      shiftDays: 0,
+      shiftCount: 0,
       progress: 0,
       progressNotes: [],
       activity,
@@ -1212,12 +1452,15 @@ export default function App() {
     setDetailsOpen(false);
     setInputError(false);
     setShiftNotice(
-      forecast.risk && forecast.leadDays !== null
+      forecast && baseForecast.leadDays !== null && deadline
         ? {
+            taskId: task.id,
             text: task.text,
             risk: forecast.risk,
-            leadDays: forecast.leadDays,
-            deadline: deadline ?? "",
+            leadDays: baseForecast.leadDays,
+            deadline,
+            shiftDays: forecast.shiftDays,
+            suggestions: forecast.suggestions,
           }
         : null,
     );
@@ -1343,6 +1586,10 @@ export default function App() {
         text: task.text,
         description: task.description,
         deadline: task.deadline,
+        originalDeadline: task.originalDeadline,
+        shiftDays: task.shiftDays,
+        shiftCount: task.shiftCount,
+        createdAt: task.createdAt,
         timing: task.timing,
         repeat: task.repeat,
         outcome: "completed",
@@ -1513,6 +1760,10 @@ export default function App() {
         text: task.text,
         description: task.description,
         deadline: task.deadline,
+        originalDeadline: task.originalDeadline,
+        shiftDays: task.shiftDays,
+        shiftCount: task.shiftCount,
+        createdAt: task.createdAt,
         timing: task.timing,
         repeat: task.repeat,
         outcome: "completed",
@@ -1587,6 +1838,19 @@ export default function App() {
     // A repeat needs a time to anchor its next occurrence.
     const repeat = draft.deadline ? draft.repeat : null;
 
+    const deadlineChanged =
+      (draft.deadline ?? null) !== (task.deadline ?? null);
+    const moveDays = deadlineChanged
+      ? calendarDayDifference(task.deadline, draft.deadline)
+      : null;
+    const shiftDays =
+      task.shiftDays + (moveDays !== null && moveDays > 0 ? moveDays : 0);
+    const shiftCount =
+      task.shiftCount +
+      (deadlineChanged && task.deadline && draft.deadline ? 1 : 0);
+    const originalDeadline =
+      task.originalDeadline ?? (deadlineChanged ? draft.deadline : task.deadline);
+
     const event = createActivity({
       type: "edited",
       progress: task.progress,
@@ -1604,6 +1868,9 @@ export default function App() {
           ? {
               ...entry,
               ...draft,
+              originalDeadline,
+              shiftDays,
+              shiftCount,
               repeat,
               activity: appendActivity(entry.activity, event),
             }
@@ -2277,6 +2544,20 @@ export default function App() {
                           risk={composerForecast.risk}
                           leadDays={composerForecast.leadDays}
                           deadline={deadlineValue || null}
+                          shiftDaysOverride={
+                            composerForecast.personalized?.shiftDays ?? undefined
+                          }
+                          suggestions={
+                            composerForecast.personalized?.suggestions ?? []
+                          }
+                          onSuggestion={(suggestion) => {
+                            if (suggestion.kind === "date") {
+                              setDeadlineValue(suggestion.deadline);
+                            } else {
+                              setPriorityValue(suggestion.priority);
+                            }
+                            announce(suggestion.detail);
+                          }}
                         />
 
                         {!activeSpace && (
@@ -2472,6 +2753,37 @@ export default function App() {
                             : ""}
                         </p>
                       )}
+                      {shiftNotice.suggestions.length > 0 && (
+                        <div
+                          className="forecast-suggestions"
+                          aria-label="Suggestions based on your task history"
+                        >
+                          {shiftNotice.suggestions.map((suggestion) => (
+                            <button
+                              className="forecast-suggestion"
+                              key={
+                                suggestion.kind === "date"
+                                  ? `date:${suggestion.deadline}`
+                                  : `priority:${suggestion.priority}`
+                              }
+                              type="button"
+                              onClick={() =>
+                                applyForecastSuggestion(
+                                  shiftNotice.taskId,
+                                  suggestion,
+                                )
+                              }
+                            >
+                              <span className="forecast-suggestion__label">
+                                {suggestion.label}
+                              </span>
+                              <span className="forecast-suggestion__detail">
+                                {suggestion.detail}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <button
                       className="shift-notice__close"
@@ -2650,6 +2962,14 @@ export default function App() {
         </div>
       </main>
 
+      {learningConsentOpen && (
+        <LearningConsentDialog
+          busy={learningBusy}
+          error={learningError}
+          onChoose={handleLearningConsent}
+        />
+      )}
+
       {profileOpen && (
         <ProfileDialog
           user={user}
@@ -2662,7 +2982,13 @@ export default function App() {
             people: contacts.length,
           }}
           signingOut={signingOut}
+          learning={learning}
+          learningBusy={learningBusy}
+          learningError={learningError}
           onThemeChange={handleThemeChange}
+          onLearningConsent={handleLearningConsent}
+          onDeleteLearning={handleDeleteLearning}
+          onExportLearning={handleExportLearning}
           onClose={() => setProfileOpen(false)}
           onSignOut={() => {
             setProfileOpen(false);

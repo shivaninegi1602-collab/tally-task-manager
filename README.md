@@ -4,7 +4,7 @@ A calm task manager built with **React, TypeScript, and Vite**. Add tasks with d
 
 Tally has username/password accounts with an email on file, and can also sign you in with **Google**. Every account gets its own private tasks and history. **Shared lists** are for team work: everyone in one sees the same tasks, progress steps, and completion history, and a dedicated **Teams** section keeps them separate from your own tasks. For one-to-one errands that shouldn't become team work, you can also share a personal task directly with one or more Tally accounts. Each person gets their own copy in **My tasks**, with their own checkbox.
 
-Click your account pill in the header to open **Profile**, which shows your username, email, sign-in method, member-since date, activity counts, and a theme switch. When you finish a task, it stays on screen for 15 seconds with an **Undo** countdown. Unticking during that window fully cancels the completion, including its history entry. Once the countdown ends the completion is saved to **History** and the checkbox locks, so restoring the task takes a deliberate **Reopen**.
+Click your account pill in the header to open **Profile**, which shows your username, email, sign-in method, member-since date, activity counts, a theme switch, and controls for the private learning that sharpens forecasts. When you finish a task, it stays on screen for 15 seconds with an **Undo** countdown. Unticking during that window fully cancels the completion, including its history entry. Once the countdown ends the completion is saved to **History** and the checkbox locks, so restoring the task takes a deliberate **Reopen**.
 
 Each account also chooses its own **light**, **dark**, or **system** theme. The preference is saved on the server, so the same person gets the same look on every browser they sign in from.
 
@@ -39,7 +39,7 @@ npm run preview    # Preview the production build (run the API separately)
 - Register with a unique username, email, and password; sign in with either username or email
 - Sign in with **Google** when OAuth credentials are configured; Google accounts link to an existing account with the same verified email
 - Open your **Profile** from the header account pill to see your account details, activity counts, theme switch, and sign-out
-- Each account has private tasks, history, and progress notes
+- Each account has private tasks, history, progress notes, and learning counters; learning is off until the person agrees to it
 - Create shared lists and invite other accounts by username **or email**
 - The **Teams** section lists your shared lists, highlights pending join requests, and opens each list's tasks or settings
 - Everyone in a shared list can add, edit, complete, and delete its tasks and see its history
@@ -57,7 +57,7 @@ npm run preview    # Preview the production build (run the API separately)
 - When the next occurrence starts, the current one moves to **History** — completed if you finished it, or **Missed** if you did not — and the task resets to the new occurrence
 - Optionally give a task a priority of **Low**, **Medium**, **High**, or **Urgent**; tasks start with **No priority**, and any priority set is shown as a badge on the task row and in its saved history snapshot
 - File a task under an everyday **category** — work areas like **Admin & Email**, **Meetings**, **Deep Work**, and **Clients**, or life areas like **Home & Chores**, **Health**, and **Family & Kids** — or add your own with **+ New category…**. Leave it as **No category** if you prefer. The category is editable from the task's pencil editor and is shown as a badge on the row and in History
-- Get a **reschedule forecast** while creating a task: the app says in plain words whether the date will hold, shows the chance you finish on time, and when a move is expected estimates how many days later and a realistic finish date; after you add the task a banner repeats it
+- Get a **reschedule forecast** while creating a task: the app says in plain words whether the date will hold, shows the chance you finish on time, and when a move is expected estimates how many days later and a realistic finish date; after you add the task a banner repeats it. With consent, the forecast gets more accurate over time from your own history and offers a more realistic date or a better priority when the saved patterns suggest one
 - Tasks are ordered by the nearest time first, whether that time is a deadline or a planned moment; tasks without a time follow, and completed tasks settle below the open ones. Priority is shown as a badge but does not change this order
 - Drag a task's progress slider to preview a new value; nothing is saved or logged until you press **Save progress** (or **Discard** to go back). Reaching 100% and saving completes the task
 - Saved progress is a floor: the slider starts at the saved percentage and can only move forward, so a logged step cannot be undone by accident. Reopen a task to reset it
@@ -117,6 +117,19 @@ The model and its evaluation live in `todo-analysis/model/` (`MODEL_CARD.md`, `m
 
 > The current model is trained on synthetic data (`ROC-AUC ≈ 0.71`), so treat the probabilities as a working demo until it is retrained on real task history.
 
+## Learning from your habits
+
+Tally can keep improving its forecasts as you use it. The first time you sign in it asks once whether you want this on, and remembers your answer. You can change it later in **Profile**.
+
+- **With your consent**, Tally counts what happened to your own tasks: whether they finished by the chosen date, how often the date moved, and how far it moved. It also looks at lead time, priority, category, whether a task repeats, the day of the week, and the shape of the title/notes — but only inside your own account. Titles and notes are never shown to anyone else and are never sent into shared patterns.
+- **Common patterns** are built by adding anonymous counters from everyone who agreed. They are only used once at least **3 people** have contributed and there are at least **20 task outcomes** in total. Counts by private topic, custom category, and writing shape are stripped before anything is shared.
+- Personal and shared patterns are blended with the base model. Tally starts with the standard forecast and moves it only when there is enough evidence; your own history counts more than the shared pattern, and both are capped so one odd stretch cannot swing the answer.
+- The daily estimate also learns: if your dates usually move 9 days rather than the generic 6, the forecast and realistic finish date use that.
+- Suggestions appear as small buttons under the forecast — for example **Use this date** with a later date, or **Set High** when that priority tends to finish on time for tasks like yours. In the new-task form they fill in the form; after creating a task they update that task and count as a real date move.
+- With learning off, Tally uses the standard model only. **Profile → Download my data** exports your own counters; **Delete data & stop** removes them and turns learning off.
+
+Nothing about another person's tasks, titles, notes, or categories can reach your account — only the combined, category-free counters above.
+
 ## Categories
 
 Tasks can be filed under a starting set of everyday work and life areas, or under a category of your own:
@@ -139,7 +152,7 @@ Tasks can be filed under a starting set of everyday work and life areas, or unde
 - Categories are saved per list, so a shared list can have its own set. Every list always has the built-in options.
 - Existing tasks keep whatever category they already had; older saves with no category load as **No category**.
 
-The reschedule forecast does **not** use the category yet. The shipped model was trained before Tally had this field, and on the synthetic dataset the category barely moved the shift rate (24.7%–28.5% per category against a 26.7% base rate). It becomes useful once the model is retrained on real task history, because the field is now saved with every task.
+The shipped base model does not use the category: it was trained before Tally had this field, and on the synthetic dataset the category barely moved the shift rate (24.7%–28.5% per category against a 26.7% base rate). Once you consent to learning, your own saved categories can nudge your personal forecast, while the shared pattern never includes categories. The field is saved with every task, so a future retrained model can use it directly.
 
 ## Sections
 
@@ -189,6 +202,7 @@ src/
     DashboardView.tsx        Overview page with stats, deadlines and planned tasks, recent finishes, and team summary
     DeleteSharedDialog.tsx   Confirmation for removing one or everyone's copies of a shared task
     HistoryDialog.tsx        History page or dialog with full task snapshots and step timelines
+    LearningConsentDialog.tsx One-time consent dialog for private learning
     Icons.tsx                Shared SVG icons
     PageHeader.tsx           Section title, list switcher, and page-level actions
     PeopleDialog.tsx         Saved people page or dialog for personal sharing
@@ -200,7 +214,8 @@ src/
     TeamsView.tsx            Shared list cards with members, requests, and open/manage actions
     ThemeSwitch.tsx          Header control for light, dark, and system themes
   lib/
-    api.ts                   Auth, team, contact, shared-task, and data API client
+    api.ts                   Auth, team, contact, shared-task, learning, and data API client
+    learning.ts              Private learning profiles, shared aggregation, blending, and suggestions
     shiftRisk.ts             TypeScript port of the reschedule-risk model (creation-time scoring)
     storage.ts               Task/activity/history types, recurrence rollover, shared-task parsing, and migration
     theme.ts                 Theme resolution, caching, and system-theme watching
@@ -253,11 +268,12 @@ How it behaves:
 - Saved people live in `contacts`; personal shares live in `sharedTaskRequests`, with one record per recipient and an immutable task id that groups them so every copy in a share stays in sync
 - Tasks keep an optional `priority` (`low`, `medium`, `high`, `urgent`, or `null`), an optional `repeat` (`{ every, unit }` or `null`), a chronological `activity` log (created, progress, note, assigned, edited, completed, reopened, missed, recurred), and their current assignee
 - A personal shared task adds a `shared` block with the viewer's own `requestId`, every grouped `requestIds`, each person's acceptance/completion state, and whether the local copy is the owner's or recipient's
-- Each history entry stores a full task snapshot, including its priority, repeat interval, and `outcome` (`completed` or `missed`), plus a copy of the activity timeline at the moment it was archived
+- Each history entry stores a full task snapshot, including its priority, repeat interval, original date, number of days moved, and `outcome` (`completed` or `missed`), plus a copy of the activity timeline at the moment it was archived
+- Consenting accounts add `learningConsent` and `learningDecidedAt`; their private counters live in `learningProfiles[userId]` and are rebuilt from their own tasks/history on save
 
 ## Storage
 
-- Data file: `data/tally.json` (store `version: 4`)
+- Data file: `data/tally.json` (store `version: 5`)
 - Auth API: `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`
 - Google OAuth API: `GET /api/auth/providers`, `GET /api/auth/google/start`, `GET /api/auth/google/callback`
 - Theme API: `PUT /api/auth/theme` with `{ theme: "light" | "dark" | "system" }`
@@ -279,8 +295,9 @@ How it behaves:
   - `PUT /api/shared-tasks/:id/details` with `{ details, scope: "mine" | "both" }` (`both` updates the owner and every accepted recipient)
   - `DELETE /api/shared-tasks/:id` with `{ scope: "mine" | "all" }` (owner only; recipients always remove just their copy). Records that share an `ownerId` and task id form one group, so `all` removes every sibling and its participant copy.
 - Personal data API: `GET /api/state` and `PUT /api/state`
+- Learning API: `GET /api/learning`, `PUT /api/learning/consent` with `{ consent: boolean }`, `DELETE /api/learning`
 - Old browser data (`tally.tasks.v1` and `tally.history.v1`) is imported automatically once into an empty personal account, then removed from `localStorage`
 - A pre-account `data/tally.json` (`{ tasks, history }`) is kept as `legacy` and adopted by the first account that registers
-- Version 2 and 3 stores are upgraded automatically: each existing account gets a username derived from its email (v2), and v4 adds empty `contacts` and `sharedTaskRequests` collections without touching existing tasks or lists
+- Version 2 and 3 stores are upgraded automatically: each existing account gets a username derived from its email (v2), v4 adds empty `contacts` and `sharedTaskRequests` collections, and v5 adds learning consent fields and an empty `learningProfiles` map — without touching existing tasks or lists
 
 Everything stays on your machine. To back up all accounts, personal tasks, saved people, personal shares, and shared lists, copy `data/tally.json`. Older saved tasks are upgraded automatically with an empty description, no deadline, **no priority**, 0% progress, no progress notes, and no repeat; date-only deadlines become the end of that day, tasks saved before the timing modes are treated as **Due by** deadlines, and history entries saved before recurrence are treated as **completed**. Tasks saved before activity tracking get a readable timeline rebuilt from their existing progress notes, and tasks without an assignee stay unassigned.

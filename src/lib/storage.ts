@@ -121,6 +121,15 @@ export interface Task {
   priority: TaskPriority;
   /** Work area from the todo-analysis dataset, or null when uncategorized. */
   category: TaskCategory;
+  /**
+   * The date this task was first given. Kept so later date moves can be
+   * measured against it when learning how far dates usually slip.
+   */
+  originalDeadline: string | null;
+  /** Total calendar days the date has been moved later. */
+  shiftDays: number;
+  /** How many times the date has been moved, earlier or later. */
+  shiftCount: number;
   progress: number;
   progressNotes: ProgressNote[];
   /** Chronological log of every change made to this task. */
@@ -156,6 +165,14 @@ export interface HistoryEntry {
   description: string;
   /** Deadline or scheduled-time snapshot taken when the task was completed. */
   deadline: string | null;
+  /** The date the task was originally given, before any moves. */
+  originalDeadline: string | null;
+  /** Total calendar days the date moved later before this outcome. */
+  shiftDays: number;
+  /** How many times the date moved before this outcome. */
+  shiftCount: number;
+  /** When the task was created, used to learn lead-time patterns. */
+  createdAt: number | null;
   /** Whether that snapshot was a deadline or a scheduled time. */
   timing: TaskTiming;
   /** Repeating interval snapshot, when the task repeats. */
@@ -359,8 +376,14 @@ export function describeRepeat(repeat: TaskRepeat | null): string {
 }
 
 export function createId(): string {
-  if (window.crypto && typeof window.crypto.randomUUID === "function") {
-    return window.crypto.randomUUID();
+  const cryptoObject =
+    typeof globalThis !== "undefined" && globalThis.crypto
+      ? globalThis.crypto
+      : typeof window !== "undefined"
+        ? window.crypto
+        : null;
+  if (cryptoObject && typeof cryptoObject.randomUUID === "function") {
+    return cryptoObject.randomUUID();
   }
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
 }
@@ -537,6 +560,17 @@ export function parseTasks(value: unknown): Task[] {
     const completedAt = completed
       ? (finiteNumber(item.completedAt) ?? createdAt)
       : null;
+    const deadline = normalizeDeadline(item.deadline);
+    const originalDeadline =
+      normalizeDeadline(item.originalDeadline) ?? deadline;
+    const shiftDays = Math.max(
+      0,
+      Math.min(3650, Math.round(finiteNumber(item.shiftDays) ?? 0)),
+    );
+    const shiftCount = Math.max(
+      0,
+      Math.min(1000, Math.round(finiteNumber(item.shiftCount) ?? 0)),
+    );
     const description =
       typeof item.description === "string"
         ? item.description.trim().slice(0, 600)
@@ -643,11 +677,14 @@ export function parseTasks(value: unknown): Task[] {
       id: typeof item.id === "string" && item.id ? item.id : createId(),
       text,
       description,
-      deadline: normalizeDeadline(item.deadline),
+      deadline,
       timing: parseTiming(item.timing),
       repeat: parseRepeat(item.repeat),
       priority: parsePriority(item.priority),
       category: parseCategory(item.category),
+      originalDeadline,
+      shiftDays,
+      shiftCount,
       progress,
       progressNotes: progressNotes.slice(0, MAX_PROGRESS_NOTES),
       activity,
@@ -682,6 +719,18 @@ export function parseHistory(value: unknown): HistoryEntry[] {
       typeof item.description === "string"
         ? item.description.trim().slice(0, 600)
         : "";
+    const deadline = normalizeDeadline(item.deadline);
+    const createdAt = finiteNumber(item.createdAt);
+    const originalDeadline =
+      normalizeDeadline(item.originalDeadline) ?? deadline;
+    const shiftDays = Math.max(
+      0,
+      Math.min(3650, Math.round(finiteNumber(item.shiftDays) ?? 0)),
+    );
+    const shiftCount = Math.max(
+      0,
+      Math.min(1000, Math.round(finiteNumber(item.shiftCount) ?? 0)),
+    );
     const userId =
       typeof item.userId === "string" && item.userId ? item.userId : null;
     const username =
@@ -724,7 +773,11 @@ export function parseHistory(value: unknown): HistoryEntry[] {
       taskId: typeof item.taskId === "string" ? item.taskId : null,
       text,
       description,
-      deadline: normalizeDeadline(item.deadline),
+      deadline,
+      originalDeadline,
+      shiftDays,
+      shiftCount,
+      createdAt,
       timing: parseTiming(item.timing),
       repeat: parseRepeat(item.repeat),
       outcome: item.outcome === "missed" ? "missed" : "completed",
@@ -773,6 +826,10 @@ export function createInitialHistory(tasks: Task[]): HistoryEntry[] {
         text: task.text,
         description: task.description,
         deadline: task.deadline,
+        originalDeadline: task.originalDeadline,
+        shiftDays: task.shiftDays,
+        shiftCount: task.shiftCount,
+        createdAt: task.createdAt,
         timing: task.timing,
         repeat: task.repeat,
         outcome: "completed",
@@ -980,6 +1037,41 @@ export function isValidDeadline(value: unknown): value is string {
 }
 
 /**
+ * Whole calendar days between two task times, later dates positive. Uses the
+ * day itself rather than the clock time, because "moved by 2 days" means the
+ * same time two days later even if only the date changed.
+ */
+export function calendarDayDifference(
+  from: string | null,
+  to: string | null,
+): number | null {
+  if (!from || !to) return null;
+  const start = parseDeadlineDate(from);
+  const end = parseDeadlineDate(to);
+  if (!start || !end) return null;
+
+  const startDay = Date.UTC(
+    start.getFullYear(),
+    start.getMonth(),
+    start.getDate(),
+  );
+  const endDay = Date.UTC(end.getFullYear(), end.getMonth(), end.getDate());
+  return Math.round((endDay - startDay) / 86_400_000);
+}
+
+/** Moves a task time by a whole number of days, keeping its clock time. */
+export function addDaysToDeadline(
+  deadline: string | null,
+  days: number,
+): string | null {
+  if (!deadline) return null;
+  const date = parseDeadlineDate(deadline);
+  if (!date) return null;
+  date.setDate(date.getDate() + Math.round(days));
+  return formatTaskTime(date);
+}
+
+/**
  * Describes a task's time in the wording that matches its timing mode.
  * Deadlines keep the familiar "Due …" labels; scheduled tasks say "At …" and
  * switch from `planned` to `ready` once their moment arrives.
@@ -1176,10 +1268,11 @@ export function rolloverRecurringTasks(
       return task;
     }
 
-    const first = parseDeadlineDate(task.deadline);
+    let first = parseDeadlineDate(task.deadline);
     if (!first) return task;
 
     let occurrence = first;
+    let occurrenceStart = task.createdAt;
     let completed = task.completed;
     let completedAt = task.completedAt;
     let progress = task.progress;
@@ -1211,6 +1304,11 @@ export function rolloverRecurringTasks(
           text: task.text,
           description: task.description,
           deadline: formatTaskTime(occurrence),
+          originalDeadline:
+            task.originalDeadline ?? formatTaskTime(occurrence),
+          shiftDays: task.shiftDays,
+          shiftCount: task.shiftCount,
+          createdAt: occurrenceStart,
           timing: task.timing,
           repeat: task.repeat,
           outcome: "missed",
@@ -1230,6 +1328,7 @@ export function rolloverRecurringTasks(
       }
 
       occurrence = next;
+      occurrenceStart = nextTime;
       completed = false;
       completedAt = null;
       progress = 0;
@@ -1254,6 +1353,9 @@ export function rolloverRecurringTasks(
     return {
       ...task,
       deadline: formatTaskTime(occurrence),
+      originalDeadline: formatTaskTime(occurrence),
+      shiftDays: 0,
+      shiftCount: 0,
       completed,
       completedAt,
       progress,

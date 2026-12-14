@@ -14,6 +14,16 @@ import {
 } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  buildLearningProfile,
+  emptyLearningProfile,
+  mergeLearningProfiles,
+  parseLearningProfile,
+  sharedLearningAvailable,
+  sharedLearningProfile,
+  type LearningProfile,
+} from "../src/lib/learning.ts";
+import { parseHistory, parseTasks } from "../src/lib/storage.ts";
 
 type ThemePreference = "light" | "dark" | "system";
 type Priority = "low" | "medium" | "high" | "urgent";
@@ -30,6 +40,10 @@ interface StoredUser {
   googleId?: string | null;
   /** Avatar supplied by Google, if the account signed in with Google. */
   avatarUrl?: string | null;
+  /** Whether this person agreed to help improve forecasts. */
+  learningConsent: boolean;
+  /** When the consent choice above was made, or null if never asked. */
+  learningDecidedAt: number | null;
 }
 
 interface Session {
@@ -88,6 +102,8 @@ interface Store {
   spaceStates: Record<string, TallyState>;
   contacts: ContactRecord[];
   sharedTaskRequests: SharedTaskRequestRecord[];
+  /** Private learning counters per account. Never exposed to other people. */
+  learningProfiles: Record<string, LearningProfile>;
   legacy: TallyState | null;
 }
 
@@ -143,6 +159,8 @@ interface UserRecordLike {
   theme?: unknown;
   googleId?: unknown;
   avatarUrl?: unknown;
+  learningConsent?: unknown;
+  learningDecidedAt?: unknown;
 }
 
 interface SpaceRecordLike {
@@ -288,7 +306,7 @@ function emptyState(): TallyState {
 
 function emptyStore(): Store {
   return {
-    version: 4,
+    version: 5,
     users: [],
     sessions: [],
     states: {},
@@ -296,6 +314,7 @@ function emptyStore(): Store {
     spaceStates: {},
     contacts: [],
     sharedTaskRequests: [],
+    learningProfiles: {},
     legacy: null,
   };
 }
@@ -478,7 +497,12 @@ function normalizeStore(raw: unknown): Store {
   if (!isRecord(raw)) return emptyStore();
 
   // Pre-auth files only had { tasks, history }. Keep that data as unclaimed.
-  if (raw.version !== 2 && raw.version !== 3 && raw.version !== 4) {
+  if (
+    raw.version !== 2 &&
+    raw.version !== 3 &&
+    raw.version !== 4 &&
+    raw.version !== 5
+  ) {
     const legacy = sanitizeState(raw);
     const hasData = legacy.tasks.length > 0 || legacy.history.length > 0;
     return { ...emptyStore(), legacy: hasData ? legacy : null };
@@ -511,6 +535,13 @@ function normalizeStore(raw: unknown): Store {
       avatarUrl:
         typeof user.avatarUrl === "string" && user.avatarUrl.startsWith("https://")
           ? user.avatarUrl.slice(0, 500)
+          : null,
+      learningConsent: user.learningConsent === true,
+      learningDecidedAt:
+        typeof user.learningDecidedAt === "number" &&
+        Number.isFinite(user.learningDecidedAt) &&
+        user.learningDecidedAt > 0
+          ? user.learningDecidedAt
           : null,
     };
   });
@@ -688,8 +719,19 @@ function normalizeStore(raw: unknown): Store {
       ? legacyState
       : null;
 
+  const learningProfiles: Record<string, LearningProfile> = {};
+  if (isRecord(raw.learningProfiles)) {
+    for (const [userId, value] of Object.entries(raw.learningProfiles)) {
+      const profile = parseLearningProfile(value);
+      if (!profile) continue;
+      const user = users.find((entry) => entry.id === userId);
+      if (!user || !user.learningConsent) continue;
+      learningProfiles[userId] = profile;
+    }
+  }
+
   return {
-    version: 4,
+    version: 5,
     users,
     sessions,
     states,
@@ -697,6 +739,7 @@ function normalizeStore(raw: unknown): Store {
     spaceStates,
     contacts,
     sharedTaskRequests,
+    learningProfiles,
     legacy,
   };
 }
@@ -730,7 +773,7 @@ async function loadStore(): Promise<{ store: Store; migrated: boolean }> {
 
   return {
     store,
-    migrated: !isRecord(parsed) || parsed.version !== 4 || missingTheme,
+    migrated: !isRecord(parsed) || parsed.version !== 5 || missingTheme,
   };
 }
 
@@ -901,6 +944,8 @@ function publicUser(user: StoredUser): {
   createdAt: number;
   googleConnected: boolean;
   avatarUrl: string | null;
+  learningConsent: boolean;
+  learningDecidedAt: number | null;
 } {
   return {
     id: user.id,
@@ -910,11 +955,80 @@ function publicUser(user: StoredUser): {
     createdAt: user.createdAt,
     googleConnected: Boolean(user.googleId),
     avatarUrl: user.avatarUrl ?? null,
+    learningConsent: user.learningConsent === true,
+    learningDecidedAt: user.learningDecidedAt ?? null,
   };
 }
 
 function publicMember(user: StoredUser): PublicMember {
   return { id: user.id, username: user.username, email: user.email };
+}
+
+/* ---------- Learning ---------- */
+
+/**
+ * Rebuilds one account's private counters from its own saved tasks and history.
+ * Shared lists are left out: only this person's own activity teaches their
+ * forecast. Another account can never read this profile.
+ */
+function refreshLearningProfile(userId: string): void {
+  const user = store.users.find((entry) => entry.id === userId);
+  if (!user || !user.learningConsent) {
+    delete store.learningProfiles[userId];
+    return;
+  }
+
+  const state = store.states[userId] ?? emptyState();
+  store.learningProfiles[userId] = buildLearningProfile(
+    parseTasks(state.tasks),
+    parseHistory(state.history),
+  );
+}
+
+interface SharedLearning {
+  profile: LearningProfile | null;
+  contributors: number;
+}
+
+/**
+ * Adds every consenting account's counters together, then strips anything
+ * private. The result is only shared once enough different people have
+ * contributed, so one person's pattern cannot be singled out.
+ */
+function sharedLearning(): SharedLearning {
+  let contributors = 0;
+  let merged = emptyLearningProfile();
+
+  for (const user of store.users) {
+    if (!user.learningConsent) continue;
+    const profile = store.learningProfiles[user.id];
+    if (!profile || profile.total <= 0) continue;
+    contributors += 1;
+    merged = mergeLearningProfiles(merged, profile);
+  }
+
+  if (!sharedLearningAvailable(merged, contributors)) {
+    return { profile: null, contributors };
+  }
+
+  return { profile: sharedLearningProfile(merged), contributors };
+}
+
+function learningSnapshot(user: StoredUser): Record<string, unknown> {
+  const personal = user.learningConsent
+    ? (store.learningProfiles[user.id] ?? null)
+    : null;
+  const shared = sharedLearning();
+
+  return {
+    consent: user.learningConsent === true,
+    decidedAt: user.learningDecidedAt ?? null,
+    personal,
+    shared: user.learningConsent ? shared.profile : null,
+    contributors: shared.contributors,
+    sharedAvailable: user.learningConsent && shared.profile !== null,
+    updatedAt: personal?.updatedAt ?? 0,
+  };
 }
 
 function publicSpace(space: SpaceRecord): PublicSpace {
@@ -1632,6 +1746,8 @@ async function handleGoogleCallback(
             theme: "system",
             googleId: profile.sub,
             avatarUrl: profile.avatarUrl,
+            learningConsent: false,
+            learningDecidedAt: null,
           };
 
           store.users.push(created);
@@ -1772,6 +1888,8 @@ async function handleApi(
         passwordHash,
         createdAt: Date.now(),
         theme,
+        learningConsent: false,
+        learningDecidedAt: null,
       };
 
       store.users.push(user);
@@ -1919,6 +2037,71 @@ async function handleApi(
     });
 
     sendJson(response, 200, { user: publicUser(user) });
+    return true;
+  }
+
+  if (pathname === "/api/learning") {
+    const user = requireUser(request, response);
+    if (!user) return true;
+
+    if (request.method === "GET") {
+      // A fresh visit may be the first one since the profile was last saved.
+      if (user.learningConsent && !store.learningProfiles[user.id]) {
+        await runExclusive(async () => {
+          refreshLearningProfile(user.id);
+          await persistStore();
+        });
+      }
+
+      sendJson(response, 200, learningSnapshot(user));
+      return true;
+    }
+
+    if (request.method === "DELETE") {
+      await runExclusive(async () => {
+        user.learningConsent = false;
+        user.learningDecidedAt = Date.now();
+        delete store.learningProfiles[user.id];
+        await persistStore();
+      });
+
+      sendJson(response, 200, learningSnapshot(user));
+      return true;
+    }
+
+    methodNotAllowed(response, "GET, DELETE");
+    return true;
+  }
+
+  if (pathname === "/api/learning/consent") {
+    if (request.method !== "PUT" && request.method !== "POST") {
+      methodNotAllowed(response, "PUT, POST");
+      return true;
+    }
+
+    const user = requireUser(request, response);
+    if (!user) return true;
+
+    const payload = await readJsonBody(request);
+    if (typeof payload.consent !== "boolean") {
+      sendJson(response, 400, {
+        error: "Choose whether Tally may learn from your tasks.",
+      });
+      return true;
+    }
+    const consent = payload.consent;
+
+    await runExclusive(async () => {
+      user.learningConsent = consent;
+      user.learningDecidedAt = Date.now();
+      refreshLearningProfile(user.id);
+      await persistStore();
+    });
+
+    sendJson(response, 200, {
+      ...learningSnapshot(user),
+      user: publicUser(user),
+    });
     return true;
   }
 
@@ -2859,6 +3042,7 @@ async function handleApi(
       await runExclusive(async () => {
         store.states[user.id] = data;
         rebuildSharesForUser(user.id);
+        if (user.learningConsent) refreshLearningProfile(user.id);
         await persistStore();
       });
 
