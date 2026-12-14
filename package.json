@@ -7,7 +7,7 @@
     "dev": "node scripts/dev.ts",
     "dev:web": "vite",
     "api": "node server/index.ts",
-    "start": "node server/index.ts --port 4173 --static",
+    "start": "node server/index.ts --static",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit"

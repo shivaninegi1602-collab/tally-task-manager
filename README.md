@@ -34,6 +34,57 @@ npm start          # Serve dist/ and the API together on port 4173
 npm run preview    # Preview the production build (run the API separately)
 ```
 
+## Share it with other people
+
+Tally is one Node process that serves the built app **and** stores everything in one JSON file, so it needs a host that can run a long-lived Node server with a writable disk. Serverless hosts such as Vercel or Netlify are not a fit: their functions do not keep a local file.
+
+### Fastest try: a temporary public link
+
+Great for showing a few people before you set up hosting. Your computer must stay on, and the link changes each time you start it.
+
+1. Build and start the app locally: `npm run build` then `npm start` (port `4173`).
+2. Install Cloudflare Tunnel once: `winget install --id Cloudflare.cloudflared`.
+3. In a second terminal, run `cloudflared tunnel --url http://localhost:4173`.
+4. Share the `https://…trycloudflare.com` address it prints.
+
+Add `TALLY_SECURE_COOKIES=1` to `.env` first so the session cookie is marked Secure. Google sign-in needs its redirect URI updated to the tunnel URL; username/email sign-up always works.
+
+### Permanent hosting
+
+Use any host that runs **Node.js 24** and gives you a **persistent disk**, such as Render, Railway, Fly.io, or a small VPS. The settings are the same everywhere:
+
+| Setting | Value |
+| --- | --- |
+| Build command | `npm ci && npm run build` |
+| Start command | `node server/index.ts --static` |
+| `HOST` | `0.0.0.0` |
+| `PORT` | the port the host provides (leave the platform default) |
+| `TALLY_DATA_FILE` | a path on the mounted disk, for example `/data/tally.json` |
+| `TALLY_SECURE_COOKIES` | `1` (the site must be served over HTTPS) |
+| Google variables | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI=https://your-domain/api/auth/google/callback` |
+
+Mount the persistent disk at `/data` (1 GB is plenty to start) and point `TALLY_DATA_FILE` inside it. Without a disk, every redeploy wipes accounts and tasks. Most platforms terminate HTTPS for you; on a bare VPS put Caddy or Nginx in front for the certificate.
+
+### Docker
+
+```powershell
+docker build -t tally .
+docker run -d --name tally -p 4173:4173 -v tally-data:/data tally
+```
+
+The image already binds `0.0.0.0`, stores data in the `tally-data` volume, and serves on `4173`. Put HTTPS in front before opening it to the internet.
+
+### Before you invite people
+
+- Use a real domain and HTTPS, then add `TALLY_SECURE_COOKIES=1`.
+- Back up the data file or the disk volume regularly; it is the only copy of every account.
+- Keep `data/tally.json` and `.env` private — they are already Git-ignored and excluded from the Docker image.
+- Change `GOOGLE_REDIRECT_URI` to the public address if you enable Google sign-in.
+
+### How many people it can hold
+
+This build is tuned for a small circle, not a large service. With one process and one JSON file, every save rewrites the whole file, so **it works best for roughly 10–50 people using it regularly** (a team, class, or family). It will stay usable for a few hundred registered accounts with light, spread-out use, but sustained simultaneous editing will start to queue. If you outgrow that, move tasks and sessions into a real database and run more than one server.
+
 ## Features
 
 - Register with a unique username, email, and password; sign in with either username or email
@@ -228,6 +279,7 @@ data/
 public/
   favicon.svg
 vite.config.ts               Vite configuration (port 4173, API proxy)
+Dockerfile                   Production image (Node 24, data on a /data volume)
 ```
 
 ## Google sign-in
@@ -235,7 +287,7 @@ vite.config.ts               Vite configuration (port 4173, API proxy)
 Google sign-in is optional and stays off until you add OAuth credentials to a local `.env` file. The file is Git-ignored; `.env.example` shows the shape.
 
 1. Create an OAuth client (type **Web application**) at <https://console.cloud.google.com/apis/credentials>.
-2. Add `http://localhost:4173/api/auth/google/callback` as an **Authorized redirect URI**.
+2. Add `http://localhost:4173/api/auth/google/callback` as an **Authorized redirect URI**. For a hosted copy, also add the public one, such as `https://your-domain/api/auth/google/callback`, and set `GOOGLE_REDIRECT_URI` to match.
 3. Copy `.env.example` to `.env` and fill in `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
 4. Restart `npm run dev` so the API picks up the values.
 
@@ -300,4 +352,4 @@ How it behaves:
 - A pre-account `data/tally.json` (`{ tasks, history }`) is kept as `legacy` and adopted by the first account that registers
 - Version 2 and 3 stores are upgraded automatically: each existing account gets a username derived from its email (v2), v4 adds empty `contacts` and `sharedTaskRequests` collections, and v5 adds learning consent fields and an empty `learningProfiles` map — without touching existing tasks or lists
 
-Everything stays on your machine. To back up all accounts, personal tasks, saved people, personal shares, and shared lists, copy `data/tally.json`. Older saved tasks are upgraded automatically with an empty description, no deadline, **no priority**, 0% progress, no progress notes, and no repeat; date-only deadlines become the end of that day, tasks saved before the timing modes are treated as **Due by** deadlines, and history entries saved before recurrence are treated as **completed**. Tasks saved before activity tracking get a readable timeline rebuilt from their existing progress notes, and tasks without an assignee stay unassigned.
+Everything lives in the data file named by `TALLY_DATA_FILE` (by default `data/tally.json`). Locally that stays on your machine; when hosted, keep the file on the persistent disk or volume. To back up all accounts, personal tasks, saved people, personal shares, and shared lists, copy that file. Older saved tasks are upgraded automatically with an empty description, no deadline, **no priority**, 0% progress, no progress notes, and no repeat; date-only deadlines become the end of that day, tasks saved before the timing modes are treated as **Due by** deadlines, and history entries saved before recurrence are treated as **completed**. Tasks saved before activity tracking get a readable timeline rebuilt from their existing progress notes, and tasks without an assignee stay unassigned.

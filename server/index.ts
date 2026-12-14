@@ -197,8 +197,12 @@ function argValue(name: string, fallback: string): string {
   return index !== -1 && args[index + 1] ? args[index + 1] : fallback;
 }
 
-const port = Number(argValue("--port", process.env.PORT ?? "4175"));
 const serveStatic = args.includes("--static");
+const port = Number(
+  argValue("--port", process.env.PORT ?? (serveStatic ? "4173" : "4175")),
+);
+// Local runs stay on loopback. Hosting platforms and containers set HOST=0.0.0.0.
+const host = (process.env.HOST ?? "127.0.0.1").trim() || "127.0.0.1";
 const dataFile = process.env.TALLY_DATA_FILE
   ? path.resolve(process.env.TALLY_DATA_FILE)
   : path.join(root, "data", "tally.json");
@@ -216,6 +220,10 @@ const MAX_SHARED_TASK_REQUESTS = 100;
 const MAX_SHARED_TASK_RECIPIENTS = 25;
 const SESSION_COOKIE = "tally_session";
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+// Set to 1 when the app is served over HTTPS so the session cookie is Secure.
+const SECURE_COOKIES = /^(1|true|yes)$/i.test(
+  process.env.TALLY_SECURE_COOKIES ?? "",
+);
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 10;
 const PASSWORD_MIN_LENGTH = 8;
@@ -929,11 +937,15 @@ function getSession(
 }
 
 function sessionCookie(token: string): string {
-  return `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`;
+  return `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}${
+    SECURE_COOKIES ? "; Secure" : ""
+  }`;
 }
 
 function clearedSessionCookie(): string {
-  return `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`;
+  return `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${
+    SECURE_COOKIES ? "; Secure" : ""
+  }`;
 }
 
 function publicUser(user: StoredUser): {
@@ -3157,10 +3169,11 @@ const server = createServer(
 
 server.requestTimeout = 30_000;
 
-server.listen(port, "127.0.0.1", () => {
+server.listen(port, host, () => {
   console.log(`[tally] data file: ${dataFile}`);
+  const shownHost = host === "0.0.0.0" ? "localhost" : host;
   console.log(
-    `[tally] API listening on http://127.0.0.1:${port}${
+    `[tally] API listening on http://${shownHost}:${port}${
       serveStatic ? " (serving dist/)" : ""
     }`,
   );

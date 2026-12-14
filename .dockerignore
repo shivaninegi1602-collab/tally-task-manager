@@ -1,0 +1,12 @@
+node_modules
+dist
+dist-ssr
+data
+.env
+.env.*
+!.env.example
+*.log
+todo-analysis
+.git
+.gitignore
+README.md
